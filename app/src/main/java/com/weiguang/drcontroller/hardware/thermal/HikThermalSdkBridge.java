@@ -217,7 +217,7 @@ public final class HikThermalSdkBridge {
                     .invoke(api, login, reg);
             if (userId < 0) throw sdkError("USB_Login失败");
 
-            // Flip inside the thermal device, before its temperature OSD is composed.
+            // Set orientation inside the thermal device, before its temperature OSD is composed.
             // Rotating only Android's ImageView also rotates the baked-in text and leaves
             // temperature coordinates opposite to the corrected picture.
             try {
@@ -227,11 +227,21 @@ public final class HikThermalSdkBridge {
                         .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
                         .invoke(api, userId, adjust);
                 if (read) {
-                    set(adjust, "byImageFlipStyle", (byte) 3); // horizontal + vertical = 180°
+                    // Verified on this module: 0=none, 1=180 degrees, 2=vertical, 3=horizontal.
+                    set(adjust, "byImageFlipStyle", (byte) 0);
                     boolean applied = (Boolean) apiClass
                             .getMethod("USB_SetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, adjust);
-                    Log.i(TAG, "device 180-degree flip applied=" + applied);
+                    Object verified = adjustClass.getConstructor().newInstance();
+                    boolean readBack = applied && (Boolean) apiClass
+                            .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
+                            .invoke(api, userId, verified);
+                    int actualStyle = readBack ? getInt(verified, "byImageFlipStyle") : -1;
+                    Log.i(TAG, "device thermal flip requested=0 applied=" + applied
+                            + " readBack=" + actualStyle);
+                    if (actualStyle != 0) {
+                        Log.w(TAG, "thermal orientation setting could not be confirmed");
+                    }
                 } else {
                     Log.w(TAG, "device flip settings could not be read; keeping stream available");
                 }

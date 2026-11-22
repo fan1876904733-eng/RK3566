@@ -228,7 +228,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:background="@drawable/bg_menu_normal"
-                    android:drawableStart="@drawable/ic_menu_ai"
+                    android:drawableStart="@drawable/ic_menu_assistant"
                     android:drawablePadding="8dp"
                     android:gravity="start|center_vertical"
                     android:minHeight="32dp"
