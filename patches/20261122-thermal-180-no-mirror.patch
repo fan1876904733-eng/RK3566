@@ -1,0 +1,23 @@
+diff --git a/app/src/main/java/com/weiguang/drcontroller/hardware/thermal/HikThermalSdkBridge.java b/app/src/main/java/com/weiguang/drcontroller/hardware/thermal/HikThermalSdkBridge.java
+index 9979757..0dc1ae1 100644
+--- a/app/src/main/java/com/weiguang/drcontroller/hardware/thermal/HikThermalSdkBridge.java
++++ b/app/src/main/java/com/weiguang/drcontroller/hardware/thermal/HikThermalSdkBridge.java
+@@ -220 +220 @@ public final class HikThermalSdkBridge {
+-            // Flip inside the thermal device, before its temperature OSD is composed.
++            // Set orientation inside the thermal device, before its temperature OSD is composed.
+@@ -230 +230,2 @@ public final class HikThermalSdkBridge {
+-                    set(adjust, "byImageFlipStyle", (byte) 3); // horizontal + vertical = 180°
++                    // Verified on this module: 0=none, 1=180 degrees, 2=vertical, 3=horizontal.
++                    set(adjust, "byImageFlipStyle", (byte) 1); // mounted orientation: 180 degrees, no mirror
+@@ -234 +235,10 @@ public final class HikThermalSdkBridge {
+-                    Log.i(TAG, "device 180-degree flip applied=" + applied);
++                    Object verified = adjustClass.getConstructor().newInstance();
++                    boolean readBack = applied && (Boolean) apiClass
++                            .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
++                            .invoke(api, userId, verified);
++                    int actualStyle = readBack ? getInt(verified, "byImageFlipStyle") : -1;
++                    Log.i(TAG, "device thermal flip requested=1 applied=" + applied
++                            + " readBack=" + actualStyle);
++                    if (actualStyle != 1) {
++                        Log.w(TAG, "thermal orientation setting could not be confirmed");
++                    }
