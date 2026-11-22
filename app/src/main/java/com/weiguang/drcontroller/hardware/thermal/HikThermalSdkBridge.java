@@ -228,7 +228,7 @@ public final class HikThermalSdkBridge {
                         .invoke(api, userId, adjust);
                 if (read) {
                     // Verified on this module: 0=none, 1=180 degrees, 2=vertical, 3=horizontal.
-                    set(adjust, "byImageFlipStyle", (byte) 0);
+                    set(adjust, "byImageFlipStyle", (byte) 1); // mounted orientation: 180 degrees, no mirror
                     boolean applied = (Boolean) apiClass
                             .getMethod("USB_SetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, adjust);
@@ -237,9 +237,9 @@ public final class HikThermalSdkBridge {
                             .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, verified);
                     int actualStyle = readBack ? getInt(verified, "byImageFlipStyle") : -1;
-                    Log.i(TAG, "device thermal flip requested=0 applied=" + applied
+                    Log.i(TAG, "device thermal flip requested=1 applied=" + applied
                             + " readBack=" + actualStyle);
-                    if (actualStyle != 0) {
+                    if (actualStyle != 1) {
                         Log.w(TAG, "thermal orientation setting could not be confirmed");
                     }
                 } else {
