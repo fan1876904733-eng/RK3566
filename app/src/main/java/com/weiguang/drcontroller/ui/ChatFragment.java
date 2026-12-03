@@ -208,7 +208,6 @@ public class ChatFragment extends Fragment {
             long seconds = Math.max(0, (wakeFollowUpDeadlineMs - System.currentTimeMillis() + 999) / 1000);
             String label = questionVoicedFrames > 0 ? "● 正在听你说话…" : "● 继续聆听 " + seconds + " 秒，可直接说";
             statusText.setText(label);
-            if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus(label);
             if (seconds > 0 || questionVoicedFrames > 0) mainHandler.postDelayed(this, 250L);
         }
     };
@@ -320,6 +319,8 @@ public class ChatFragment extends Fragment {
         // 唤醒词开关
         wakeBtn = root.findViewById(R.id.wakeBtn);
         wakeBtn.setOnCheckedChangeListener((button, enabled) -> {
+            if (getActivity() instanceof MainActivity)
+                ((MainActivity) getActivity()).updateAssistantStatus(enabled);
             requireContext().getSharedPreferences(PREF_VOICE, Context.MODE_PRIVATE)
                     .edit().putBoolean(PREF_WAKE_ENABLED, enabled).apply();
             if (enabled) {
@@ -335,8 +336,6 @@ public class ChatFragment extends Fragment {
                 Toast.makeText(requireContext(), "小农已开启，请说出你的需求吧。", Toast.LENGTH_SHORT).show();
             } else {
                 stopWakeListening();
-                if (getActivity() instanceof MainActivity)
-                    ((MainActivity) getActivity()).showVoiceStatus("小农已关闭，不再监听");
                 Toast.makeText(requireContext(), "小农已关闭，不再监听唤醒词。", Toast.LENGTH_SHORT).show();
             }
         });
@@ -353,6 +352,8 @@ public class ChatFragment extends Fragment {
                 .getBoolean(PREF_WAKE_ENABLED, true);
         wakeEnabled = savedWakeEnabled;
         wakeBtn.setChecked(savedWakeEnabled);
+        if (getActivity() instanceof MainActivity)
+            ((MainActivity) getActivity()).updateAssistantStatus(savedWakeEnabled);
         // 未授予麦克风权限时先请求权限，授权回调中再启动唤醒监听；
         // 否则 AudioRecord 初始化失败两次后唤醒会被禁用，用户还以为是"唤醒失灵"
         if (savedWakeEnabled && requireContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -1295,7 +1296,6 @@ public class ChatFragment extends Fragment {
     private void reportSpeechRecognitionFailure(String message) {
         if (!isAdded()) return;
         statusText.setText(message);
-        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus(message);
         Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
         wakeState = WSTATE_WAIT_TTS;
         restoreListeningAfterSilentCommand();
@@ -1969,8 +1969,6 @@ public class ChatFragment extends Fragment {
         // concurrently; its audio is trimmed by wakeTrimPoint after completion.
         if (wakeEnabled && !("我在".equals(task.spoken) && wakeState == WSTATE_RECORD))
             wakeState = WSTATE_WAIT_TTS;
-        if (getActivity() instanceof MainActivity)
-            ((MainActivity) getActivity()).showVoiceStatus("小农：正在播报，可说“小农小农”打断");
         byte[] cached = shortTtsCache.get(task.spoken);
         if (cached != null && cached.length > 0) {
             playTtsAudio(cached, () -> finishTtsTask(task, task.onDone));
@@ -2034,9 +2032,6 @@ public class ChatFragment extends Fragment {
             lastSpokenReplyEndMs = speechEndedMs;
             if (onDone != null) onDone.run();
             playNextTts();
-            if (wakeEnabled && !ttsPlaying && ttsQueue.isEmpty() && wakeState == WSTATE_LISTEN
-                    && getActivity() instanceof MainActivity)
-                ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
         });
     }
 
@@ -2149,8 +2144,6 @@ public class ChatFragment extends Fragment {
                 return;
             }
             wakeRecorder.startRecording();
-            if (getActivity() instanceof MainActivity)
-                ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
             try {
                 if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
                     wakeNoiseSuppressor = android.media.audiofx.NoiseSuppressor.create(wakeRecorder.getAudioSessionId());
@@ -2265,8 +2258,6 @@ public class ChatFragment extends Fragment {
                             mainHandler.post(() -> {
                                 if (wakeState == WSTATE_LISTEN) {
                                     statusText.setText("● 聆听已结束，请说“小农小农”唤醒");
-                                    if (getActivity() instanceof MainActivity)
-                                        ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
                                     statusText.setTextColor(Color.parseColor("#70D69B"));
                                 }
                             });
@@ -2623,7 +2614,6 @@ public class ChatFragment extends Fragment {
         }
         statusText.setText("● 识别中");
         statusText.setTextColor(Color.parseColor("#FFB74D"));
-        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus("小农：正在识别，请稍候");
 
         new Thread(() -> {
             try {

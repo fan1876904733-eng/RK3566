@@ -115,7 +115,9 @@ public final class BackgroundCameraController {
         byte[] jpeg = bytes.toByteArray();
         Bitmap decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         if (decoded == null) return;
-        Matrix transform = new Matrix(); transform.postRotate(180);
+        Matrix transform = new Matrix();
+        transform.postRotate(180, decoded.getWidth() / 2f, decoded.getHeight() / 2f);
+        transform.postScale(-1f, 1f, decoded.getWidth() / 2f, decoded.getHeight() / 2f);
         Bitmap rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), transform, false);
         CameraFrameManager.getInstance().updateLatestFrame(rotated);
         if (rotated != decoded) rotated.recycle();

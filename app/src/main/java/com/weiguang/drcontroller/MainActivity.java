@@ -119,6 +119,12 @@ public class MainActivity extends AppCompatActivity {
     private boolean thermalConnected;
     private boolean xrayConnected;
     private RadarReading latestRadarReading = RadarReading.empty();
+    private static final int RADAR_PHASE_BUFFER_SIZE = 240;
+    private final java.util.ArrayDeque<RadarReading> radarPhaseBuffer = new java.util.ArrayDeque<>();
+
+    public java.util.List<RadarReading> getRadarPhaseSamples() {
+        return new java.util.ArrayList<>(radarPhaseBuffer);
+    }
 
     private UsbManager usbManager;
     private HlkLd6002RadarAdapter radarAdapter;
@@ -182,13 +188,14 @@ public class MainActivity extends AppCompatActivity {
     private com.weiguang.drcontroller.ui.ChatFragment chatFragment;
     private Fragment currentPageFragment;
     private boolean latestMiniHostConnected = false;
-    private TextView voiceStatusBadge;
+    private TextView assistantStatusText;
     private com.weiguang.drcontroller.hardware.camera.BackgroundCameraController backgroundCamera;
     private boolean cameraPermissionRequested;
     private String radarPermissionRequestedFor;
     private String thermalPermissionRequestedFor;
     private final com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.Listener startupThermalListener =
             new com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.Listener() {
+        @Override public void onReconnecting() { updateThermalStatus(false, "热成像正在自动重连"); }
         @Override public void onStatus(String status) { }
         @Override public void onFrame(android.graphics.Bitmap frame) { if (!thermalConnected) updateThermalStatus(true, "热成像已自动连接"); }
         @Override public void onError(String error) { updateThermalStatus(false, error); }
@@ -322,8 +329,8 @@ public class MainActivity extends AppCompatActivity {
         final com.weiguang.drcontroller.hardware.InspectionFlow receivingInspection = inspectionFlow;
         boolean matchesInspection = inspectionRunning && receivingInspection != null && receivingInspection.acceptsXray();
         String caseId = matchesInspection ? receivingInspection.caseId : ImageRepository.buildCaptureId(validCaptureTime);
-        CaseRepository.activateCase(MainActivity.this, caseId, validCaptureTime);
-        if (!matchesInspection) CaseRepository.saveRadarSnapshot(MainActivity.this, caseId, latestRadarReading, validCaptureTime);
+        if (matchesInspection) CaseRepository.activateCase(this, caseId, validCaptureTime);
+        else registerCaseCapture(caseId, validCaptureTime);
         updateXrayStatus(true, "X-Ray图像已接收，正在归档");
         ImageRepository.saveXrayBytes(MainActivity.this, imageBytes, validCaptureTime, caseId, new ImageRepository.SaveCallback() {
             @Override public void onSaved(Uri uri) {
@@ -358,13 +365,7 @@ public class MainActivity extends AppCompatActivity {
         // 与 WiFi 路径保持一致：每帧都新建独立案例，
         // 避免与 WiFi 路径的活跃案例互相覆盖导致历史记录错乱
         String caseId = ImageRepository.buildCaptureId(validCaptureTime);
-        CaseRepository.activateCase(MainActivity.this, caseId, validCaptureTime);
-        CaseRepository.saveRadarSnapshot(
-                MainActivity.this,
-                caseId,
-                latestRadarReading,
-                validCaptureTime
-        );
+        registerCaseCapture(caseId, validCaptureTime);
         archiveCompanionFrames(caseId);
         updateXrayStatus(true, "X-Ray图像已接收，正在归档");
         final String archiveCaseId = caseId;
@@ -489,6 +490,7 @@ public class MainActivity extends AppCompatActivity {
         thermalConnectionText = findViewById(R.id.thermalConnectionText);
         xrayConnectionText = findViewById(R.id.xrayConnectionText);
         radarSummaryText = findViewById(R.id.systemConnectionText);
+        assistantStatusText = findViewById(R.id.assistantStatusText);
 
         radarPanel = findViewById(R.id.radarPanel);
         radarPanelSpacer = findViewById(R.id.radarPanelSpacer);
@@ -767,6 +769,12 @@ public class MainActivity extends AppCompatActivity {
     public void updateRadarReading(RadarReading reading) {
         runOnUiThread(() -> {
             latestRadarReading = reading == null ? RadarReading.empty() : reading;
+            if (!latestRadarReading.isConnected()) {
+                radarPhaseBuffer.clear();
+            } else if (latestRadarReading.isPhaseFrame()) {
+                if (radarPhaseBuffer.size() == RADAR_PHASE_BUFFER_SIZE) radarPhaseBuffer.removeFirst();
+                radarPhaseBuffer.addLast(latestRadarReading);
+            }
             if (inspectionRunning && inspectionFlow != null
                     && android.os.SystemClock.elapsedRealtime() < inspectionRadarEnd
                     && latestRadarReading.isConnected()
@@ -860,6 +868,19 @@ public class MainActivity extends AppCompatActivity {
 
         CaseRepository.activateCase(this, caseId, validCaptureTime);
         CaseRepository.saveRadarSnapshot(this, caseId, radarAtCapture, validCaptureTime);
+        if (!radarAtCapture.isConnected() || radarPhaseBuffer.isEmpty()) return;
+        android.graphics.Bitmap graph = com.weiguang.drcontroller.ui.RadarPhaseView.renderSnapshot(
+                this, getRadarPhaseSamples());
+        if (graph == null) return;
+        ImageRepository.saveBitmap(this, graph, ImageRepository.ImageType.RADAR_PHASE, caseId,
+                new ImageRepository.SaveCallback() {
+                    @Override public void onSaved(Uri uri) { }
+                    @Override public void onError(String message) {
+                        android.util.Log.w("WG-RADAR", "Phase image save failed: " + message);
+                        Toast.makeText(MainActivity.this, "相位图保存失败：" + message, Toast.LENGTH_SHORT).show();
+                    }
+                });
+        graph.recycle();
     }
 
     public void openAiForCase(String caseId) {
@@ -1145,23 +1166,9 @@ public class MainActivity extends AppCompatActivity {
                 );
     }
 
-    public void showVoiceStatus(String text) {
-        if (voiceStatusBadge == null) {
-            voiceStatusBadge = new TextView(this);
-            voiceStatusBadge.setTextColor(Color.WHITE);
-            voiceStatusBadge.setTextSize(12);
-            voiceStatusBadge.setPadding(16, 8, 16, 8);
-            voiceStatusBadge.setBackgroundColor(Color.parseColor("#173957"));
-            voiceStatusBadge.setOnClickListener(v -> openChatPage());
-            android.widget.FrameLayout root = findViewById(android.R.id.content);
-            android.widget.FrameLayout.LayoutParams params = new android.widget.FrameLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
-            params.bottomMargin = 8;
-            params.rightMargin = 8;
-            root.addView(voiceStatusBadge, params);
-        }
-        voiceStatusBadge.setText(text);
+    public void updateAssistantStatus(boolean enabled) {
+        assistantStatusText.setText(enabled ? "● 小农已开启" : "● 小农已关闭");
+        assistantStatusText.setTextColor(enabled ? STATUS_OK_COLOR : STATUS_WAIT_COLOR);
     }
 
     public void openThermalPageByCommand() {
@@ -1250,8 +1257,7 @@ public class MainActivity extends AppCompatActivity {
     public String saveExposurePreparation() {
         long now = System.currentTimeMillis();
         String caseId = ImageRepository.buildCaptureId(now);
-        CaseRepository.activateCase(this, caseId, now);
-        CaseRepository.saveRadarSnapshot(this, caseId, getLatestRadarReading(), now);
+        registerCaseCapture(caseId, now);
         lastCapturedCaseId = caseId;
         return caseId;
     }
@@ -1513,6 +1519,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void disconnectRadar(String message) {
+        radarPhaseBuffer.clear();
         if (radarAdapter != null) {
             radarAdapter.disconnect();
         }

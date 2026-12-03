@@ -219,6 +219,27 @@
                 android:text="暂无毫米波雷达数据"
                 android:textColor="#B9CBD6"
                 android:textSize="14sp" />
+
+            <FrameLayout
+                android:id="@+id/caseRadarPhasePanel"
+                android:layout_width="match_parent"
+                android:layout_height="220dp"
+                android:layout_marginTop="8dp"
+                android:visibility="gone">
+                <ImageView
+                    android:id="@+id/caseRadarPhaseImage"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="毫米波相位图"
+                    android:scaleType="fitCenter" />
+                <TextView
+                    android:id="@+id/caseRadarPhaseEmptyText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:text="相位图暂不可用"
+                    android:textColor="#B9CBD6" />
+            </FrameLayout>
         </LinearLayout>
 
         <LinearLayout

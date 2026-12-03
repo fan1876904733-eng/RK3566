@@ -9,7 +9,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ProgressBar;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -69,12 +68,6 @@ public class RadarDetailFragment extends Fragment {
             MainActivity activity = activity();
             if (activity != null) activity.connectRadarByCommand();
         });
-        view.findViewById(R.id.saveRadarSnapshotButton).setOnClickListener(v -> {
-            MainActivity activity = activity();
-            if (activity == null) return;
-            String caseId = activity.saveExposurePreparation();
-            Toast.makeText(requireContext(), "雷达数据已保存到案例 " + caseId, Toast.LENGTH_LONG).show();
-        });
         renderLatest();
     }
 
@@ -114,9 +107,9 @@ public class RadarDetailFragment extends Fragment {
             lastTrendSampleTime = now;
             trendView.addSample(distance, breath, heart);
         }
-        if (reading.hasPhaseData()) {
-            phaseView.add(reading.getTotalPhase(), reading.getBreathPhase(), reading.getHeartPhase());
-            phaseStatus.setText("实时 0x0A13 数据");
+        phaseView.setSamples(activity.getRadarPhaseSamples());
+        if (connected && phaseView.hasData()) {
+            phaseStatus.setText("持续记录 · 最近 240 帧");
             phaseStatus.setTextColor(Color.parseColor("#00E58B"));
         } else {
             phaseStatus.setText("等待 0x0A13 相位帧");

@@ -445,6 +445,7 @@ public class PreviewFragment extends Fragment {
         if (source == null) return null;
         Matrix matrix = new Matrix();
         matrix.setRotate(180f, source.getWidth() / 2f, source.getHeight() / 2f);
+        matrix.postScale(-1f, 1f, source.getWidth() / 2f, source.getHeight() / 2f);
         Bitmap rotated = Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
         if (rotated != source) source.recycle();
         return rotated;

@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class HistoryFragment extends Fragment {
+    private static final int PAGE_SIZE = 120;
 
     private LinearLayout historyList;
     private android.widget.ScrollView historyScrollView;
@@ -41,6 +42,7 @@ public class HistoryFragment extends Fragment {
     private TextView historyCountText;
     private Button historyRefreshButton;
     private final List<CaseRepository.CaseRecord> records = new ArrayList<>();
+    private int visibleCaseLimit = PAGE_SIZE;
     private ExecutorService loaderExecutor;
 
     public HistoryFragment() {
@@ -79,7 +81,7 @@ public class HistoryFragment extends Fragment {
         historyEmptyText.setVisibility(View.GONE);
         android.content.Context appContext = requireContext().getApplicationContext();
         loaderExecutor.execute(() -> {
-            List<CaseRepository.CaseRecord> loaded = CaseRepository.queryCases(appContext, 120);
+            List<CaseRepository.CaseRecord> loaded = CaseRepository.queryCases(appContext, 0);
             if (!isAdded()) return;
             requireActivity().runOnUiThread(() -> {
                 if (historyList == null) return;
@@ -109,7 +111,21 @@ public class HistoryFragment extends Fragment {
             return;
         }
         historyEmptyText.setVisibility(View.GONE);
-        for (CaseRepository.CaseRecord record : records) addCaseRow(record);
+        appendCaseRows(0);
+    }
+
+    private void appendCaseRows(int startIndex) {
+        int end = Math.min(records.size(), visibleCaseLimit);
+        for (int i = startIndex; i < end; i++) addCaseRow(records.get(i));
+        if (end < records.size()) {
+            Button more = makeButton("加载更早的案例", "#263844", 180);
+            historyList.addView(more);
+            more.setOnClickListener(v -> {
+                historyList.removeView(more);
+                visibleCaseLimit += PAGE_SIZE;
+                appendCaseRows(end);
+            });
+        }
     }
 
 
