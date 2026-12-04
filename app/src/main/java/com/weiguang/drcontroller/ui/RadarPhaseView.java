@@ -2,10 +2,12 @@ package com.weiguang.drcontroller.ui;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.util.AttributeSet;
 import android.view.View;
+import com.weiguang.drcontroller.hardware.radar.RadarReading;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,11 +20,36 @@ public class RadarPhaseView extends View {
 
     public RadarPhaseView(Context context, AttributeSet attrs) { super(context, attrs); }
 
-    public void add(float totalPhase, float breathPhase, float heartPhase) {
-        append(total, totalPhase); append(breath, breathPhase); append(heart, heartPhase); invalidate();
+    public void setSamples(List<RadarReading> samples) {
+        total.clear();
+        breath.clear();
+        heart.clear();
+        for (RadarReading sample : samples) {
+            append(total, sample.getTotalPhase());
+            append(breath, sample.getBreathPhase());
+            append(heart, sample.getHeartPhase());
+        }
+        invalidate();
     }
 
-    public boolean hasData() { return !total.isEmpty(); }
+    public boolean hasData() { return !total.isEmpty() || !breath.isEmpty() || !heart.isEmpty(); }
+
+    public static Bitmap renderSnapshot(Context context, List<RadarReading> samples) {
+        RadarPhaseView chart = new RadarPhaseView(context, null);
+        chart.setSamples(samples);
+        chart.layout(0, 0, 960, 360);
+        return chart.captureGraph();
+    }
+
+    private Bitmap captureGraph() {
+        if (!hasData() || getWidth() <= 0 || getHeight() <= 0) return null;
+        Bitmap bitmap = Bitmap.createBitmap(getWidth() * 2, getHeight() * 2, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(Color.rgb(10, 22, 40));
+        canvas.scale(2f, 2f);
+        draw(canvas);
+        return bitmap;
+    }
 
     private void append(List<Float> list, float value) {
         if (Float.isNaN(value) || Float.isInfinite(value)) return;

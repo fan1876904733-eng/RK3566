@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class HistoryFragment extends Fragment {
+    private static final int PAGE_SIZE = 120;
 
     private LinearLayout historyList;
     private android.widget.ScrollView historyScrollView;
@@ -41,6 +42,9 @@ public class HistoryFragment extends Fragment {
     private TextView historyCountText;
     private Button historyRefreshButton;
     private final List<CaseRepository.CaseRecord> records = new ArrayList<>();
+    private final List<CaseRepository.CaseRecord> matchingRecords = new ArrayList<>();
+    private String searchQuery = "";
+    private int visibleCaseLimit = PAGE_SIZE;
     private ExecutorService loaderExecutor;
 
     public HistoryFragment() {
@@ -61,6 +65,19 @@ public class HistoryFragment extends Fragment {
         historyCountText = view.findViewById(R.id.historyCountText);
         historyRefreshButton = view.findViewById(R.id.historyRefreshButton);
         historyRefreshButton.setOnClickListener(v -> loadHistory());
+        EditText search = view.findViewById(R.id.historySearch);
+        search.setText(searchQuery);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                searchQuery = s.toString();
+                visibleCaseLimit = PAGE_SIZE;
+                savedScrollY = 0;
+                historyScrollView.scrollTo(0, 0);
+                renderRecords();
+            }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        });
         // 先用上次缓存的列表立即渲染，避免返回时白屏/黑屏，后台再刷新最新数据。
         if (!records.isEmpty()) {
             renderRecords();
@@ -79,7 +96,7 @@ public class HistoryFragment extends Fragment {
         historyEmptyText.setVisibility(View.GONE);
         android.content.Context appContext = requireContext().getApplicationContext();
         loaderExecutor.execute(() -> {
-            List<CaseRepository.CaseRecord> loaded = CaseRepository.queryCases(appContext, 120);
+            List<CaseRepository.CaseRecord> loaded = CaseRepository.queryCases(appContext, 0);
             if (!isAdded()) return;
             requireActivity().runOnUiThread(() -> {
                 if (historyList == null) return;
@@ -102,14 +119,37 @@ public class HistoryFragment extends Fragment {
 
     private void renderRecords() {
         historyList.removeAllViews();
-        historyCountText.setText("共 " + records.size() + " 个案例");
-        if (records.isEmpty()) {
+        String keyword = searchQuery.trim().toLowerCase(Locale.ROOT);
+        matchingRecords.clear();
+        for (CaseRepository.CaseRecord record : records) {
+            if (keyword.isEmpty() || displayLabel(record).toLowerCase(Locale.ROOT).contains(keyword)) {
+                matchingRecords.add(record);
+            }
+        }
+        historyCountText.setText(keyword.isEmpty() ? "共 " + records.size() + " 个案例"
+                : "找到 " + matchingRecords.size() + " 个案例");
+        if (matchingRecords.isEmpty()) {
             historyEmptyText.setVisibility(View.VISIBLE);
-            historyEmptyText.setText("暂无案例记录\n完成拍照后会按时间出现在这里");
+            historyEmptyText.setText(keyword.isEmpty()
+                    ? "暂无案例记录\n完成拍照后会按时间出现在这里" : "没有匹配的案例");
             return;
         }
         historyEmptyText.setVisibility(View.GONE);
-        for (CaseRepository.CaseRecord record : records) addCaseRow(record);
+        appendCaseRows(0);
+    }
+
+    private void appendCaseRows(int startIndex) {
+        int end = Math.min(matchingRecords.size(), visibleCaseLimit);
+        for (int i = startIndex; i < end; i++) addCaseRow(matchingRecords.get(i));
+        if (end < matchingRecords.size()) {
+            Button more = makeButton("加载更早的案例", "#263844", 180);
+            historyList.addView(more);
+            more.setOnClickListener(v -> {
+                historyList.removeView(more);
+                visibleCaseLimit += PAGE_SIZE;
+                appendCaseRows(end);
+            });
+        }
     }
 
 

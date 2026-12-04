@@ -57,6 +57,7 @@ public final class HikThermalSdkBridge {
     }
 
     public interface Listener {
+        default void onReconnecting() { }
         void onStatus(String status);
         void onFrame(Bitmap bitmap);
         void onError(String error);
@@ -73,6 +74,10 @@ public final class HikThermalSdkBridge {
     private Object streamCallback;
     private Object streamCallbackParam;
     private volatile boolean firstFrameLogged;
+    private volatile long streamStartedMs;
+    private volatile long lastFrameMs;
+    private volatile boolean recoveringStream;
+    private int emptyStreamRetries;
     private int userId = -1;
     private int streamHandle = -1;
     private volatile boolean running;
@@ -94,6 +99,32 @@ public final class HikThermalSdkBridge {
 
     public boolean isRunning() {
         return running;
+    }
+
+    /** A native handle without incoming images is not a healthy connection. */
+    public void ensureHealthyStream() {
+        if (!running) { start(); return; }
+        long now = android.os.SystemClock.elapsedRealtime();
+        long retryAfterMs = emptyStreamRetries < 2 ? 8000L : 30000L;
+        if (now - Math.max(streamStartedMs, lastFrameMs) < retryAfterMs || recoveringStream) return;
+        Handler active = worker;
+        if (active == null) return;
+        recoveringStream = true;
+        active.post(() -> {
+            if (!running || android.os.SystemClock.elapsedRealtime()
+                    - Math.max(streamStartedMs, lastFrameMs) < retryAfterMs) {
+                recoveringStream = false;
+                return;
+            }
+            for (Listener listener : listeners) {
+                try { listener.onReconnecting(); } catch (Throwable ignored) { }
+            }
+            stopInternal();
+            ThermalFrameManager.getInstance().disconnect();
+            emptyStreamRetries++;
+            recoveringStream = false;
+            start();
+        });
     }
 
     private void notifyStatus(String status) {
@@ -187,15 +218,15 @@ public final class HikThermalSdkBridge {
             set(login, "dwPID", getInt(selected, "dwPID"));
             set(login, "dwFd", getInt(selected, "dwFd"));
             set(login, "byLoginMode", (byte) 1);
-            set(login, "szUserName", "admin");
-            set(login, "szPassword", "12345");
+            set(login, "szUserName", com.weiguang.drcontroller.BuildConfig.HIK_THERMAL_USERNAME);
+            set(login, "szPassword", com.weiguang.drcontroller.BuildConfig.HIK_THERMAL_PASSWORD);
             Object reg = loader.loadClass("com.hcusbsdk.Interface.USB_DEVICE_REG_RES")
                     .getConstructor().newInstance();
             userId = (Integer) apiClass.getMethod("USB_Login", login.getClass(), reg.getClass())
                     .invoke(api, login, reg);
             if (userId < 0) throw sdkError("USB_Login失败");
 
-            // Flip inside the thermal device, before its temperature OSD is composed.
+            // Set orientation inside the thermal device, before its temperature OSD is composed.
             // Rotating only Android's ImageView also rotates the baked-in text and leaves
             // temperature coordinates opposite to the corrected picture.
             try {
@@ -205,11 +236,23 @@ public final class HikThermalSdkBridge {
                         .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
                         .invoke(api, userId, adjust);
                 if (read) {
-                    set(adjust, "byImageFlipStyle", (byte) 3); // horizontal + vertical = 180°
+                    // Verified on this module: 0=none, 1=180 degrees, 2=vertical, 3=horizontal.
+                    // Horizontal flip matches the former vertical flip plus UI rotation.
+                    // Apply it before the device draws the temperature text.
+                    set(adjust, "byImageFlipStyle", (byte) 3);
                     boolean applied = (Boolean) apiClass
                             .getMethod("USB_SetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, adjust);
-                    Log.i(TAG, "device 180-degree flip applied=" + applied);
+                    Object verified = adjustClass.getConstructor().newInstance();
+                    boolean readBack = applied && (Boolean) apiClass
+                            .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
+                            .invoke(api, userId, verified);
+                    int actualStyle = readBack ? getInt(verified, "byImageFlipStyle") : -1;
+                    Log.i(TAG, "device thermal flip requested=3 applied=" + applied
+                            + " readBack=" + actualStyle);
+                    if (actualStyle != 3) {
+                        Log.w(TAG, "thermal orientation setting could not be confirmed");
+                    }
                 } else {
                     Log.w(TAG, "device flip settings could not be read; keeping stream available");
                 }
@@ -242,6 +285,8 @@ public final class HikThermalSdkBridge {
                             Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0,
                                     Math.min(length, bytes.length));
                             if (bitmap != null) {
+                                lastFrameMs = android.os.SystemClock.elapsedRealtime();
+                                emptyStreamRetries = 0;
                                 if (!firstFrameLogged) {
                                     firstFrameLogged = true;
                                     Log.i(TAG, "received first thermal frame, bytes=" + length
@@ -267,7 +312,8 @@ public final class HikThermalSdkBridge {
                     streamCallbackParam.getClass()).invoke(api, userId, streamCallbackParam);
             if (streamHandle < 0) throw sdkError("USB_StartStreamCallback失败");
             running = true;
-            status("热成像正常 · MJPEG 240×320");
+            streamStartedMs = android.os.SystemClock.elapsedRealtime();
+            status("热成像已启动，等待画面 · MJPEG 240×320");
         } catch (Throwable t) {
             Log.e(TAG, "start failed", t);
             notifyError(rootMessage(t));
@@ -401,6 +447,7 @@ public final class HikThermalSdkBridge {
         userId = -1;
         streamHandle = -1;
         firstFrameLogged = false;
+        lastFrameMs = 0;
         streamCallbackParam = null;
         streamCallback = null;
         api = null;
