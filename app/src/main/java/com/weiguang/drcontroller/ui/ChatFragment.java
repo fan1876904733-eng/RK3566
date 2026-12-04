@@ -181,7 +181,7 @@ public class ChatFragment extends Fragment {
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
     private static final long QUESTION_TTS_TAIL_MS = 250L; // 忽略扬声器尾音，避免把“我在”识别成问题
     private static final int SILENT_WAKE_HELP_THRESHOLD = 3;
-    private static final long FOLLOW_UP_SILENCE_EXIT_MS = 15000L; // 等待开口15秒；开口后按句尾静音结束
+    private static final long FOLLOW_UP_SILENCE_EXIT_MS = 3000L; // 等待开口；开口后按句尾静音结束
     private static final int WAKE_PRE_ROLL_FRAMES = 6; // 保留240ms前导音，避免吞掉“小”
     private static final String[] WAKE_WORD_ALIASES = {
             "小农", "小浓", "晓农", "晓浓", "小侬", "晓侬",
@@ -340,9 +340,17 @@ public class ChatFragment extends Fragment {
             }
         });
 
-        // 闭嘴按钮：立即停止语音播报
+        // 停止当前播报并重新进入聆听。
         muteBtn = root.findViewById(R.id.muteBtn);
-        muteBtn.setOnClickListener(v -> stopTts());
+        muteBtn.setOnClickListener(v -> {
+            if (!ttsPlaying && ttsQueue.isEmpty()) return;
+            stopTts();
+            if (wakeEnabled && wakeRecorder != null && wakeBuffer != null) {
+                wakeSessionActive = true;
+                wakeState = WSTATE_WAIT_TTS;
+                restoreListeningAfterSilentCommand();
+            }
+        });
 
         // 自动开启唤醒词监听（先完整停掉可能残留的旧监听，防止新旧线程抢麦克风）
         stopWakeListening();
@@ -2292,7 +2300,7 @@ public class ChatFragment extends Fragment {
                                 && rms >= questionStartThreshold) {
                             questionVoicedFrames++;
                         }
-                        // Keep a short pre-roll instead of accumulating 15 seconds of silence.
+                        // Keep only a short pre-roll while waiting for speech.
                         if (wakeFollowUpDeadlineMs > 0 && questionVoicedFrames == 0 && wakeBuffer.size() > 16000) {
                             byte[] leading = wakeBuffer.toByteArray();
                             wakeBuffer.reset();
@@ -2512,7 +2520,7 @@ public class ChatFragment extends Fragment {
         // 提取唤醒词后面的内容（用户可能连着说了问题）
         String question = "";
         int idx = text.indexOf(matched);
-        if (idx >= 0) {
+        if (idx >= 0 && !interruptingSpeech) {
             question = text.substring(idx + matched.length()).trim();
             question = question.replaceAll("^[，。！？,.!?\\s]+", "").trim();
         }

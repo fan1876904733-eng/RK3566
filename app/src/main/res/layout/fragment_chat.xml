@@ -63,9 +63,9 @@
             android:clickable="true"
             android:focusable="true"
             android:padding="6dp"
-            android:text="🔇"
-            android:textColor="#556677"
-            android:textSize="16sp" />
+            android:text="打断"
+            android:textColor="#DCEBFA"
+            android:textSize="13sp" />
 
         <Switch
             android:id="@+id/wakeBtn"
