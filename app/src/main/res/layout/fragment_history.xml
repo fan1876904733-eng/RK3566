@@ -11,11 +11,16 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
-        <TextView
+        <EditText
+            android:id="@+id/historySearch"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="按拍摄时间排列"
+            android:layout_marginEnd="12dp"
+            android:hint="按案例名称查找"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColorHint="#9FB3C1"
             android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />

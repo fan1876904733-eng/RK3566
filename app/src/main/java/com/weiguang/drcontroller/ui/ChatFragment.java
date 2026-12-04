@@ -467,6 +467,19 @@ public class ChatFragment extends Fragment {
 
         String lower = text.toLowerCase();
 
+        if (replyText.matches("(请|帮我)?(介绍(一下)?(你自己|自己|你|小农)|自我介绍(一下)?|你是谁|你是什么|你能做什么|你会做什么|你有什么功能)(吧|吗)?")) {
+            String introduction = "我是小农，手持影像设备上的语音助手。"
+                    + "你可以让我打开页面、查看设备状态、拍照和整理影像，"
+                    + "也可以让我生成并朗读 AI 分析报告、查找或重命名历史案例。"
+                    + "如果你不熟悉操作，可以直接问我，我会告诉你怎么做。";
+            addUserBubble(text);
+            hideWelcome();
+            input.setText("");
+            addAiBubble(introduction);
+            speakFollowUpQuestion(introduction, "● 继续聆听，可直接说指令");
+            return;
+        }
+
         // 任务执行中（一键全检拍摄/AI分析）：可以随时叫醒小农接新任务
         if (!pendingExecuting && isInspectionBusy() && !isStopTaskCommand(lower)) {
             if (containsAny(lower, "取消", "算了", "不测了", "别测了", "停止排队")) {
