@@ -177,7 +177,7 @@ public class ChatFragment extends Fragment {
     private static final int WAKE_SILENT_LIMIT = 14; // 约0.56秒静音，减少说完唤醒词后的等待
     private static final int WAKE_MAX_SEGMENT_FRAMES = 75; // 唤醒词段最长3秒，避免持续杂音拖慢识别
     private static final int PLAYBACK_WAKE_MAX_FRAMES = 45;
-    private static final float WAKE_ENABLED_PLAYBACK_GAIN = 0.32f;
+    private static final int QUESTION_END_SILENT_FRAMES = 10; // 约 400ms 的句尾停顿
     private static final int QUESTION_MAX_BYTES = 384000; // 唤醒后问题最长约12秒
     private static final int QUESTION_MIN_VOICED_FRAMES = 3; // 至少120ms有效人声才送识别
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
@@ -2085,6 +2085,12 @@ public class ChatFragment extends Fragment {
                 fos.write(audioData);
             }
             ttsPlayer = new MediaPlayer();
+            if (wakeEchoCanceler != null && wakeEchoCanceler.getEnabled()) {
+                ttsPlayer.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+            }
             ttsPlayer.setDataSource(tempFile.getAbsolutePath());
             ttsPlayer.setOnCompletionListener(mp -> {
                 mp.release();
@@ -2092,9 +2098,6 @@ public class ChatFragment extends Fragment {
                 if (onDone != null) onDone.run();
             });
             ttsPlayer.prepare();
-            if (wakeEnabled && wakeRecorder != null) {
-                ttsPlayer.setVolume(WAKE_ENABLED_PLAYBACK_GAIN, WAKE_ENABLED_PLAYBACK_GAIN);
-            }
             ttsPlayer.start();
         } catch (Exception ignored) {
             if (onDone != null) onDone.run();
@@ -2173,6 +2176,8 @@ public class ChatFragment extends Fragment {
                     wakeEchoCanceler = android.media.audiofx.AcousticEchoCanceler.create(wakeRecorder.getAudioSessionId());
                     if (wakeEchoCanceler != null) wakeEchoCanceler.setEnabled(true);
                 }
+                Log.i("WAKE", "AEC available=" + android.media.audiofx.AcousticEchoCanceler.isAvailable()
+                        + " enabled=" + (wakeEchoCanceler != null && wakeEchoCanceler.getEnabled()));
             } catch (RuntimeException error) { Log.w("WG-VOICE", "Device audio preprocessing unavailable"); }
             wakeInitRetries = 0;
             wakeActualRate = 16000;
@@ -2330,14 +2335,14 @@ public class ChatFragment extends Fragment {
                         }
                         double questionEndThreshold = Math.min(
                                 1100.0,
-                                Math.max(120.0, wakeNoiseFloor * 1.5)
+                                Math.max(180.0, wakeNoiseFloor * 1.8)
                         );
                         boolean responseGraceFinished = afterAckMs >= QUESTION_RESPONSE_GRACE_MS;
                         if (rms < questionEndThreshold && wakeTtsDoneMs > 0
                                 && (responseGraceFinished || questionVoicedFrames > 0)) {
                             silentFrames++;
-                            // 连续聆听窗口内还没开口时，不按短静音结束，改用 6 秒超时退出
-                            if (silentFrames >= WAKE_SILENT_LIMIT
+                            // 等待开口沿用独立的三秒超时。
+                            if (silentFrames >= QUESTION_END_SILENT_FRAMES
                                     && (wakeFollowUpDeadlineMs == 0 || questionVoicedFrames > 0)) {
                                 // 说完了：有人声才送识别；纯静音只累计次数，不制造问题文本
                                 wakeState = WSTATE_LISTEN;
@@ -2657,6 +2662,7 @@ public class ChatFragment extends Fragment {
         }
         statusText.setText("● 识别中");
         statusText.setTextColor(Color.parseColor("#FFB74D"));
+        final long recognitionStarted = android.os.SystemClock.elapsedRealtime();
 
         new Thread(() -> {
             try {
@@ -2697,6 +2703,9 @@ public class ChatFragment extends Fragment {
                 mainHandler.post(() -> {
                     reportSpeechRecognitionFailure("语音识别连接失败，请检查网络后重说");
                 });
+            } finally {
+                Log.d("WAKE", "Question ASR elapsedMs="
+                        + (android.os.SystemClock.elapsedRealtime() - recognitionStarted));
             }
         }, "question-asr").start();
     }
