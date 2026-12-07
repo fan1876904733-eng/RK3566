@@ -2480,9 +2480,8 @@ public class ChatFragment extends Fragment {
         final boolean interruptingSpeech = interruptOnly || ttsPlaying || !ttsQueue.isEmpty()
                 || wakeState == WSTATE_WAIT_TTS
                 || System.currentTimeMillis() - speechEndedMs < 600L;
-        // 播报内容可能偶然包含一次“小农”。打断时要求用户连续叫两次，避免扬声器自唤醒。
-        if (interruptingSpeech && !containsRepeatedWakeWord(text)) {
-            Log.d("WAKE", "播报期间忽略非重复唤醒词 chars=" + text.length());
+        if (interruptingSpeech && !isPlaybackWakeWord(text)) {
+            Log.d("WAKE", "播报期间未命中打断唤醒词 chars=" + text.length());
             return;
         }
 
@@ -2595,12 +2594,25 @@ public class ChatFragment extends Fragment {
         return null;
     }
 
-    /** 播报打断只接受连续两次唤醒称呼，例如“小农小农”“小龙小龙”。 */
+    private boolean isPlaybackWakeWord(String text) {
+        if (containsRepeatedWakeWord(text)) return true;
+        // If the speaker itself mentions a wake alias, require a double call.
+        if (findWakeWord(lastSpokenReply) != null) return false;
+        String compact = text.replaceAll("[\\s，。！？、,.!?；;：:]", "");
+        for (String alias : WAKE_WORD_ALIASES) {
+            if (alias.equals(compact)) return true;
+        }
+        return false;
+    }
+
+    /** 接受连续两次明确别名，包括识别出两种不同的近音字。 */
     private boolean containsRepeatedWakeWord(String text) {
         if (text == null) return false;
         String compact = text.replaceAll("[\\s，。！？、,.!?；;：:]", "");
         for (String alias : WAKE_WORD_ALIASES) {
-            if (compact.contains(alias + alias)) return true;
+            for (String second : WAKE_WORD_ALIASES) {
+                if (compact.contains(alias + second)) return true;
+            }
         }
         for (int i = 0; i + 3 < compact.length(); i++) {
             String first = compact.substring(i, i + 2);
