@@ -177,6 +177,7 @@ public class ChatFragment extends Fragment {
     private static final int WAKE_SILENT_LIMIT = 14; // 约0.56秒静音，减少说完唤醒词后的等待
     private static final int WAKE_MAX_SEGMENT_FRAMES = 75; // 唤醒词段最长3秒，避免持续杂音拖慢识别
     private static final int PLAYBACK_WAKE_MAX_FRAMES = 45;
+    private static final float WAKE_ENABLED_PLAYBACK_GAIN = 0.32f;
     private static final int QUESTION_MAX_BYTES = 384000; // 唤醒后问题最长约12秒
     private static final int QUESTION_MIN_VOICED_FRAMES = 3; // 至少120ms有效人声才送识别
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
@@ -2091,6 +2092,9 @@ public class ChatFragment extends Fragment {
                 if (onDone != null) onDone.run();
             });
             ttsPlayer.prepare();
+            if (wakeEnabled && wakeRecorder != null) {
+                ttsPlayer.setVolume(WAKE_ENABLED_PLAYBACK_GAIN, WAKE_ENABLED_PLAYBACK_GAIN);
+            }
             ttsPlayer.start();
         } catch (Exception ignored) {
             if (onDone != null) onDone.run();
@@ -2253,7 +2257,8 @@ public class ChatFragment extends Fragment {
                                 silentFrames = 0;
                                 byte[] audioData = wakeBuffer.toByteArray();
                                 wakeBuffer.reset();
-                                if (wakeVoicedFrames >= WAKE_MIN_VOICED_FRAMES) {
+                                if (wakeVoicedFrames >= (duringPlayback
+                                        ? WAKE_START_FRAMES : WAKE_MIN_VOICED_FRAMES)) {
                                     Log.d("WAKE", "唤醒录音结束 len=" + audioData.length
                                             + " voicedFrames=" + wakeVoicedFrames
                                             + " max=" + reachedMax);
