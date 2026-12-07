@@ -340,17 +340,9 @@ public class ChatFragment extends Fragment {
             }
         });
 
-        // 停止当前播报并重新进入聆听。
+        // 手动静音独立于语音重新唤醒。
         muteBtn = root.findViewById(R.id.muteBtn);
-        muteBtn.setOnClickListener(v -> {
-            if (!ttsPlaying && ttsQueue.isEmpty()) return;
-            stopTts();
-            if (wakeEnabled && wakeRecorder != null && wakeBuffer != null) {
-                wakeSessionActive = true;
-                wakeState = WSTATE_WAIT_TTS;
-                restoreListeningAfterSilentCommand();
-            }
-        });
+        muteBtn.setOnClickListener(v -> stopTts());
 
         // 自动开启唤醒词监听（先完整停掉可能残留的旧监听，防止新旧线程抢麦克风）
         stopWakeListening();
@@ -2517,10 +2509,16 @@ public class ChatFragment extends Fragment {
         statusText.setTextColor(Color.parseColor("#FF8A80"));
         Toast.makeText(requireContext(), "我在，请说", Toast.LENGTH_SHORT).show();
 
+        if (interruptingSpeech) {
+            // 播报期间的录音可能含扬声器回声，重新开启一轮干净的录音。
+            speakFollowUpQuestion("我在，请说", "● 继续聆听，可直接说指令");
+            return;
+        }
+
         // 提取唤醒词后面的内容（用户可能连着说了问题）
         String question = "";
         int idx = text.indexOf(matched);
-        if (idx >= 0 && !interruptingSpeech) {
+        if (idx >= 0) {
             question = text.substring(idx + matched.length()).trim();
             question = question.replaceAll("^[，。！？,.!?\\s]+", "").trim();
         }
