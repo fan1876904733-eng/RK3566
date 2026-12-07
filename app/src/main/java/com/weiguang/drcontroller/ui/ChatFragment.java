@@ -124,6 +124,7 @@ public class ChatFragment extends Fragment {
     private volatile int voiceActualRate = 16000; // AudioRecord 实际采样率（可能不是16000）
     // TTS 语音播放
     private MediaPlayer ttsPlayer;
+    private volatile PlaybackEchoReference playbackEchoReference;
     private boolean ttsEnabled = true;
     // TTS 播放队列：连续播报排队串行播放，不再互相打断
     private final java.util.ArrayDeque<TtsTask> ttsQueue = new java.util.ArrayDeque<>();
@@ -177,7 +178,6 @@ public class ChatFragment extends Fragment {
     private static final int WAKE_SILENT_LIMIT = 14; // 约0.56秒静音，减少说完唤醒词后的等待
     private static final int WAKE_MAX_SEGMENT_FRAMES = 75; // 唤醒词段最长3秒，避免持续杂音拖慢识别
     private static final int PLAYBACK_WAKE_MAX_FRAMES = 45;
-    private static final int QUESTION_END_SILENT_FRAMES = 10; // 约 400ms 的句尾停顿
     private static final int QUESTION_MAX_BYTES = 384000; // 唤醒后问题最长约12秒
     private static final int QUESTION_MIN_VOICED_FRAMES = 3; // 至少120ms有效人声才送识别
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
@@ -2022,7 +2022,7 @@ public class ChatFragment extends Fragment {
                 + "?tex=" + java.net.URLEncoder.encode(spoken, "UTF-8")
                 + "&tok=" + token
                 + "&cuid=" + BAIDU_CUID
-                + "&ctp=1&lan=zh&spd=5&pit=5&vol=5&per=0";
+                + "&ctp=1&lan=zh&spd=5&pit=5&vol=5&per=0&aue=6";
         Request request = new Request.Builder().url(url).get().build();
         try (Response resp = client.newCall(request).execute()) {
             if (!resp.isSuccessful() || resp.body() == null) {
@@ -2080,7 +2080,7 @@ public class ChatFragment extends Fragment {
                 ttsPlayer.release();
                 ttsPlayer = null;
             }
-            File tempFile = new File(requireContext().getCacheDir(), "tts_temp.mp3");
+            File tempFile = new File(requireContext().getCacheDir(), "tts_temp.wav");
             try (FileOutputStream fos = new FileOutputStream(tempFile)) {
                 fos.write(audioData);
             }
@@ -2093,19 +2093,25 @@ public class ChatFragment extends Fragment {
             }
             ttsPlayer.setDataSource(tempFile.getAbsolutePath());
             ttsPlayer.setOnCompletionListener(mp -> {
+                playbackEchoReference = null;
                 mp.release();
                 ttsPlayer = null;
                 if (onDone != null) onDone.run();
             });
             ttsPlayer.prepare();
+            playbackEchoReference = PlaybackEchoReference.fromWav(audioData,
+                    android.os.SystemClock.elapsedRealtimeNanos());
+            Log.d("WAKE", "Playback PCM reference ready=" + (playbackEchoReference != null));
             ttsPlayer.start();
         } catch (Exception ignored) {
+            playbackEchoReference = null;
             if (onDone != null) onDone.run();
         }
     }
 
     /** 立即停止语音播报（闭嘴按钮），并取消尚未播报的排队任务 */
     private void stopTts() {
+        playbackEchoReference = null;
         speechEpoch++;
         speechEndedMs = System.currentTimeMillis();
         // 使正在下载但尚未播放的旧任务失效，保证语音打断后不会“又自己说起来”。
@@ -2202,6 +2208,10 @@ public class ChatFragment extends Fragment {
                     int n = wakeRecorder.read(buf, 0, buf.length);
                     if (n <= 0) continue;
 
+                    PlaybackEchoReference reference = playbackEchoReference;
+                    if (reference != null && ttsPlaying && wakeState != WSTATE_RECORD) {
+                        reference.suppress(buf, n, wakeActualRate, android.os.SystemClock.elapsedRealtimeNanos());
+                    }
                     double sum = 0;
                     for (int i = 0; i < n; i++) sum += buf[i] * buf[i];
                     double rms = Math.sqrt(sum / n);
@@ -2335,14 +2345,14 @@ public class ChatFragment extends Fragment {
                         }
                         double questionEndThreshold = Math.min(
                                 1100.0,
-                                Math.max(180.0, wakeNoiseFloor * 1.8)
+                                Math.max(120.0, wakeNoiseFloor * 1.5)
                         );
                         boolean responseGraceFinished = afterAckMs >= QUESTION_RESPONSE_GRACE_MS;
                         if (rms < questionEndThreshold && wakeTtsDoneMs > 0
                                 && (responseGraceFinished || questionVoicedFrames > 0)) {
                             silentFrames++;
                             // 等待开口沿用独立的三秒超时。
-                            if (silentFrames >= QUESTION_END_SILENT_FRAMES
+                            if (silentFrames >= WAKE_SILENT_LIMIT
                                     && (wakeFollowUpDeadlineMs == 0 || questionVoicedFrames > 0)) {
                                 // 说完了：有人声才送识别；纯静音只累计次数，不制造问题文本
                                 wakeState = WSTATE_LISTEN;
