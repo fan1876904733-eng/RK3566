@@ -127,7 +127,7 @@ public class ChatFragment extends Fragment {
     private boolean ttsEnabled = true;
     // TTS 播放队列：连续播报排队串行播放，不再互相打断
     private final java.util.ArrayDeque<TtsTask> ttsQueue = new java.util.ArrayDeque<>();
-    private boolean ttsPlaying = false;
+    private volatile boolean ttsPlaying = false;
     private int speechEpoch = 0;
     private long speechEndedMs = 0L;
     private int ttsGeneration = 0;
@@ -176,6 +176,7 @@ public class ChatFragment extends Fragment {
     private static final int WAKE_MIN_VOICED_FRAMES = 5; // 少于200ms的噪声脉冲不上传
     private static final int WAKE_SILENT_LIMIT = 14; // 约0.56秒静音，减少说完唤醒词后的等待
     private static final int WAKE_MAX_SEGMENT_FRAMES = 75; // 唤醒词段最长3秒，避免持续杂音拖慢识别
+    private static final int PLAYBACK_WAKE_MAX_FRAMES = 45;
     private static final int QUESTION_MAX_BYTES = 384000; // 唤醒后问题最长约12秒
     private static final int QUESTION_MIN_VOICED_FRAMES = 3; // 至少120ms有效人声才送识别
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
@@ -2134,7 +2135,9 @@ public class ChatFragment extends Fragment {
                     AudioFormat.ENCODING_PCM_16BIT
             );
             wakeRecorder = new AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    android.media.audiofx.AcousticEchoCanceler.isAvailable()
+                            ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                            : MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     WAKE_SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -2197,6 +2200,7 @@ public class ChatFragment extends Fragment {
 
                     if (wakeState == WSTATE_LISTEN || wakeState == WSTATE_WAIT_TTS) {
                         // ===== 监听唤醒词；AI播报期间也监听，以支持“小农小农”打断 =====
+                        boolean duringPlayback = ttsPlaying;
                         double startThreshold = Math.min(
                                 1800.0,
                                 Math.max(WAKE_MIN_START_THRESHOLD, wakeNoiseFloor * 2.6)
@@ -2213,7 +2217,9 @@ public class ChatFragment extends Fragment {
                             } else {
                                 wakeAboveFrames = 0;
                                 // 只在未说话时缓慢学习环境底噪，避免把人声当成噪声抬高阈值。
-                                wakeNoiseFloor = wakeNoiseFloor * 0.96 + Math.min(rms, 1200.0) * 0.04;
+                                if (!duringPlayback) {
+                                    wakeNoiseFloor = wakeNoiseFloor * 0.96 + Math.min(rms, 1200.0) * 0.04;
+                                }
                             }
                             if (wakeAboveFrames >= WAKE_START_FRAMES) {
                                 Log.d("WAKE", "LISTEN 有效人声 rms=" + (int) rms
@@ -2240,7 +2246,8 @@ public class ChatFragment extends Fragment {
                                 silentFrames = 0;
                             }
                             boolean ended = silentFrames >= WAKE_SILENT_LIMIT;
-                            boolean reachedMax = wakeSegmentFrames >= WAKE_MAX_SEGMENT_FRAMES;
+                            boolean reachedMax = wakeSegmentFrames >= (duringPlayback
+                                    ? PLAYBACK_WAKE_MAX_FRAMES : WAKE_MAX_SEGMENT_FRAMES);
                             if (ended || reachedMax) {
                                 wakeSpeaking = false;
                                 silentFrames = 0;
