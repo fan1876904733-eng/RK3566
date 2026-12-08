@@ -51,6 +51,7 @@ public class AiFragment extends Fragment {
         return fragment;
     }
 
+    /** 绑定案例列表、分析与报告按钮，并加载历史案例。 */
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
@@ -62,11 +63,13 @@ public class AiFragment extends Fragment {
         requestedCaseId = getArguments() == null ? null : getArguments().getString(ARG_CASE_ID);
 
         caseSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            /** 根据下拉选择刷新案例摘要和操作状态。 */
             @Override
             public void onItemSelected(AdapterView<?> parent, View selectedView, int position, long id) {
                 renderSelectedCase(position);
             }
 
+            /** 下拉框无选项时保留列表加载逻辑设置的页面状态。 */
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
             }
@@ -76,6 +79,7 @@ public class AiFragment extends Fragment {
         loadCases();
     }
 
+    /** 在后台读取历史案例，视图仍有效时刷新列表。 */
     private void loadCases() {
         Context appContext = requireContext().getApplicationContext();
         View requestedView = requireView();
@@ -90,6 +94,7 @@ public class AiFragment extends Fragment {
         });
     }
 
+    /** 将历史案例绑定到下拉框并恢复所选案例。 */
     private void bindCases(List<CaseRepository.CaseRecord> loaded) {
         cases.clear();
         if (loaded != null) cases.addAll(loaded);
@@ -135,6 +140,7 @@ public class AiFragment extends Fragment {
         renderSelectedCase(selectedIndex);
     }
 
+    /** 展示所选案例的摘要和可用操作。 */
     private void renderSelectedCase(int position) {
         if (position < 0 || position >= cases.size()) {
             analyzeButton.setEnabled(false);
@@ -166,6 +172,7 @@ public class AiFragment extends Fragment {
                 ? cases.get(position).getCaseId() : requestedCaseId;
     }
 
+    /** 打开所选案例已保存的 AI 分析报告。 */
     private void openSelectedReport() {
         int position = caseSpinner.getSelectedItemPosition();
         if (position < 0 || position >= cases.size()) return;
@@ -181,6 +188,7 @@ public class AiFragment extends Fragment {
      * 调用 DeepSeek 多模态模型（deepseek-flash）看图分析 → 报告保存到历史记录。
      * 已有历史报告时点击按钮会重新分析并覆盖保存。
      */
+    /** 提交所选案例，并根据分析结果更新操作状态。 */
     private void analyzeSelectedCase() {
         if (analyzing) return;
         int position = caseSpinner.getSelectedItemPosition();
@@ -194,6 +202,7 @@ public class AiFragment extends Fragment {
 
         Context appContext = requireContext().getApplicationContext();
         AiAnalyzer.analyzeCase(appContext, record, null, new AiAnalyzer.Callback() {
+            /** 分析完成后恢复按钮状态并刷新报告。 */
             @Override
             public void onSuccess(String reply) {
                 analyzing = false;
@@ -206,6 +215,7 @@ public class AiFragment extends Fragment {
                 loadCases();
             }
 
+            /** 恢复按钮状态并显示失败信息。 */
             @Override
             public void onError(String error) {
                 analyzing = false;
@@ -240,11 +250,7 @@ public class AiFragment extends Fragment {
                 .format(new java.util.Date(timeMillis > 0L ? timeMillis : System.currentTimeMillis()));
     }
 
-    @Override
-    public void onDestroyView() {
-        super.onDestroyView();
-    }
-
+    /** 停止分析页用于加载案例列表的执行器。 */
     @Override
     public void onDestroy() {
         executor.shutdownNow();

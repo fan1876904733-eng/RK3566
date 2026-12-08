@@ -124,14 +124,6 @@
             android:textSize="16sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:text="选择历史X-Ray图像后显示该案例已保存的分析报告"
-            android:textColor="#8296A5"
-            android:textSize="10sp" />
-
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"

@@ -107,6 +107,11 @@ public class CaseDetailFragment extends Fragment {
         loadImage(record.getCameraImage(), R.id.caseCameraImage, R.id.caseCameraEmptyText);
         loadImage(record.getThermalImage(), R.id.caseThermalImage, R.id.caseThermalEmptyText);
         loadXrayImage(record);
+        View phasePanel = root.findViewById(R.id.caseRadarPhasePanel);
+        boolean hasPhase = record.getRadarPhaseImage() != null;
+        phasePanel.setVisibility(hasPhase ? View.VISIBLE : View.GONE);
+        if (hasPhase) loadImage(record.getRadarPhaseImage(), R.id.caseRadarPhaseImage,
+                R.id.caseRadarPhaseEmptyText);
     }
 
     private void loadXrayImage(CaseRepository.CaseRecord record) {
@@ -140,7 +145,13 @@ public class CaseDetailFragment extends Fragment {
         executor.execute(() -> {
             Bitmap bitmap = null;
             try {
-                bitmap = ImageRepository.loadThumbnail(appContext, image.getUri(), 1280, 900);
+                if (image.getImageType() == ImageRepository.ImageType.RADAR_PHASE) {
+                    try (java.io.InputStream input = appContext.getContentResolver().openInputStream(image.getUri())) {
+                        if (input != null) bitmap = android.graphics.BitmapFactory.decodeStream(input);
+                    }
+                } else {
+                    bitmap = ImageRepository.loadThumbnail(appContext, image.getUri(), 1280, 900);
+                }
             } catch (Exception ignored) {
             }
             final Bitmap result = bitmap;

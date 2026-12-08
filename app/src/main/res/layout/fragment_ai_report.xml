@@ -14,11 +14,12 @@
 
         <Button
             android:id="@+id/aiReportBackButton"
-            android:layout_width="96dp"
-            android:layout_height="42dp"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:backgroundTint="#263844"
-            android:minHeight="0dp"
-            android:text="返回分析"
+            android:minHeight="48dp"
+            android:minWidth="72dp"
+            android:text="返回"
             android:textAllCaps="false"
             android:textColor="#FFFFFF" />
 

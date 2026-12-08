@@ -124,10 +124,12 @@ public class ChatFragment extends Fragment {
     private volatile int voiceActualRate = 16000; // AudioRecord 实际采样率（可能不是16000）
     // TTS 语音播放
     private MediaPlayer ttsPlayer;
+    private volatile PlaybackEchoReference playbackEchoReference;
+    private volatile Object activeReportPlayback;
     private boolean ttsEnabled = true;
     // TTS 播放队列：连续播报排队串行播放，不再互相打断
     private final java.util.ArrayDeque<TtsTask> ttsQueue = new java.util.ArrayDeque<>();
-    private boolean ttsPlaying = false;
+    private volatile boolean ttsPlaying = false;
     private int speechEpoch = 0;
     private long speechEndedMs = 0L;
     private int ttsGeneration = 0;
@@ -136,10 +138,12 @@ public class ChatFragment extends Fragment {
     private static final class TtsTask {
         final String spoken;
         final Runnable onDone;
+        final Object reportPlayback;
         final int generation;
-        TtsTask(String spoken, Runnable onDone, int generation) {
+        TtsTask(String spoken, Runnable onDone, int generation, Object reportPlayback) {
             this.spoken = spoken;
             this.onDone = onDone;
+            this.reportPlayback = reportPlayback;
             this.generation = generation;
         }
     }
@@ -176,12 +180,13 @@ public class ChatFragment extends Fragment {
     private static final int WAKE_MIN_VOICED_FRAMES = 5; // 少于200ms的噪声脉冲不上传
     private static final int WAKE_SILENT_LIMIT = 14; // 约0.56秒静音，减少说完唤醒词后的等待
     private static final int WAKE_MAX_SEGMENT_FRAMES = 75; // 唤醒词段最长3秒，避免持续杂音拖慢识别
+    private static final int PLAYBACK_WAKE_MAX_FRAMES = 45;
     private static final int QUESTION_MAX_BYTES = 384000; // 唤醒后问题最长约12秒
     private static final int QUESTION_MIN_VOICED_FRAMES = 3; // 至少120ms有效人声才送识别
     private static final long QUESTION_RESPONSE_GRACE_MS = 1600L; // “我在”播完后留出开口时间
     private static final long QUESTION_TTS_TAIL_MS = 250L; // 忽略扬声器尾音，避免把“我在”识别成问题
     private static final int SILENT_WAKE_HELP_THRESHOLD = 3;
-    private static final long FOLLOW_UP_SILENCE_EXIT_MS = 15000L; // 等待开口15秒；开口后按句尾静音结束
+    private static final long FOLLOW_UP_SILENCE_EXIT_MS = 3000L; // 等待开口；开口后按句尾静音结束
     private static final int WAKE_PRE_ROLL_FRAMES = 6; // 保留240ms前导音，避免吞掉“小”
     private static final String[] WAKE_WORD_ALIASES = {
             "小农", "小浓", "晓农", "晓浓", "小侬", "晓侬",
@@ -208,7 +213,6 @@ public class ChatFragment extends Fragment {
             long seconds = Math.max(0, (wakeFollowUpDeadlineMs - System.currentTimeMillis() + 999) / 1000);
             String label = questionVoicedFrames > 0 ? "● 正在听你说话…" : "● 继续聆听 " + seconds + " 秒，可直接说";
             statusText.setText(label);
-            if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus(label);
             if (seconds > 0 || questionVoicedFrames > 0) mainHandler.postDelayed(this, 250L);
         }
     };
@@ -320,6 +324,8 @@ public class ChatFragment extends Fragment {
         // 唤醒词开关
         wakeBtn = root.findViewById(R.id.wakeBtn);
         wakeBtn.setOnCheckedChangeListener((button, enabled) -> {
+            if (getActivity() instanceof MainActivity)
+                ((MainActivity) getActivity()).updateAssistantStatus(enabled);
             requireContext().getSharedPreferences(PREF_VOICE, Context.MODE_PRIVATE)
                     .edit().putBoolean(PREF_WAKE_ENABLED, enabled).apply();
             if (enabled) {
@@ -335,13 +341,11 @@ public class ChatFragment extends Fragment {
                 Toast.makeText(requireContext(), "小农已开启，请说出你的需求吧。", Toast.LENGTH_SHORT).show();
             } else {
                 stopWakeListening();
-                if (getActivity() instanceof MainActivity)
-                    ((MainActivity) getActivity()).showVoiceStatus("小农已关闭，不再监听");
                 Toast.makeText(requireContext(), "小农已关闭，不再监听唤醒词。", Toast.LENGTH_SHORT).show();
             }
         });
 
-        // 闭嘴按钮：立即停止语音播报
+        // 手动静音独立于语音重新唤醒。
         muteBtn = root.findViewById(R.id.muteBtn);
         muteBtn.setOnClickListener(v -> stopTts());
 
@@ -353,6 +357,8 @@ public class ChatFragment extends Fragment {
                 .getBoolean(PREF_WAKE_ENABLED, true);
         wakeEnabled = savedWakeEnabled;
         wakeBtn.setChecked(savedWakeEnabled);
+        if (getActivity() instanceof MainActivity)
+            ((MainActivity) getActivity()).updateAssistantStatus(savedWakeEnabled);
         // 未授予麦克风权限时先请求权限，授权回调中再启动唤醒监听；
         // 否则 AudioRecord 初始化失败两次后唤醒会被禁用，用户还以为是"唤醒失灵"
         if (savedWakeEnabled && requireContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO)
@@ -465,6 +471,19 @@ public class ChatFragment extends Fragment {
         Log.d("WG-VOICE", "执行指令: " + text);
 
         String lower = text.toLowerCase();
+
+        if (replyText.matches("(请|帮我)?(介绍(一下)?(你自己|自己|你|小农)|自我介绍(一下)?|你是谁|你是什么|你能做什么|你会做什么|你有什么功能|你能干啥|你能干什么|你会干啥)(吧|吗)?")) {
+            String introduction = "我是小农，手持影像设备上的语音助手。"
+                    + "你可以让我打开页面、查看设备状态、拍照和整理影像，"
+                    + "也可以让我生成并朗读 AI 分析报告、查找或重命名历史案例。"
+                    + "如果你不熟悉操作，可以直接问我，我会告诉你怎么做。";
+            addUserBubble(text);
+            hideWelcome();
+            input.setText("");
+            addAiBubble(introduction);
+            speakFollowUpQuestion(introduction, "● 继续聆听，可直接说指令", null, new Object());
+            return;
+        }
 
         // 任务执行中（一键全检拍摄/AI分析）：可以随时叫醒小农接新任务
         if (!pendingExecuting && isInspectionBusy() && !isStopTaskCommand(lower)) {
@@ -1223,6 +1242,7 @@ public class ChatFragment extends Fragment {
         for (int i = 0; i < chunks.size(); i++) {
             boolean last = i == chunks.size() - 1;
             speakText(chunks.get(i), last ? () -> {
+                activeReportPlayback = null;
                 if (wakeEnabled) wakeState = WSTATE_LISTEN;
             } : null);
         }
@@ -1246,6 +1266,10 @@ public class ChatFragment extends Fragment {
      * 用于自动执行任务执行期间排队的新指令。
      */
     private void speakFollowUpQuestion(String text, String statusLabel, Runnable afterTts) {
+        speakFollowUpQuestion(text, statusLabel, afterTts, null);
+    }
+
+    private void speakFollowUpQuestion(String text, String statusLabel, Runnable afterTts, Object tracePlayback) {
         if (!wakeEnabled) {
             speakText(text, afterTts);
             return;
@@ -1273,7 +1297,7 @@ public class ChatFragment extends Fragment {
             mainHandler.removeCallbacks(followUpCountdown);
             mainHandler.post(followUpCountdown);
             if (afterTts != null) afterTts.run();
-        });
+        }, tracePlayback);
     }
 
     private void restoreListeningAfterSilentCommand() {
@@ -1295,7 +1319,6 @@ public class ChatFragment extends Fragment {
     private void reportSpeechRecognitionFailure(String message) {
         if (!isAdded()) return;
         statusText.setText(message);
-        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus(message);
         Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
         wakeState = WSTATE_WAIT_TTS;
         restoreListeningAfterSilentCommand();
@@ -1936,6 +1959,10 @@ public class ChatFragment extends Fragment {
     /** 播报文字，播完回调 onDone（可为 null）；任何失败都会回调 onDone，绝不卡死状态机。
      *  多段播报进入队列串行播放，前一段播完才播下一段，不再互相打断。 */
     private void speakText(String text, Runnable onDone) {
+        speakText(text, onDone, null);
+    }
+
+    private void speakText(String text, Runnable onDone, Object reportPlayback) {
         if (!ttsEnabled || text == null || text.isEmpty()) {
             if (onDone != null) mainHandler.post(onDone);
             return;
@@ -1953,7 +1980,7 @@ public class ChatFragment extends Fragment {
             if (onDone != null) mainHandler.post(onDone);
             return;
         }
-        ttsQueue.addLast(new TtsTask(spoken, onDone, ttsGeneration));
+        ttsQueue.addLast(new TtsTask(spoken, onDone, ttsGeneration, reportPlayback));
         playNextTts();
     }
 
@@ -1969,11 +1996,9 @@ public class ChatFragment extends Fragment {
         // concurrently; its audio is trimmed by wakeTrimPoint after completion.
         if (wakeEnabled && !("我在".equals(task.spoken) && wakeState == WSTATE_RECORD))
             wakeState = WSTATE_WAIT_TTS;
-        if (getActivity() instanceof MainActivity)
-            ((MainActivity) getActivity()).showVoiceStatus("小农：正在播报，可说“小农小农”打断");
         byte[] cached = shortTtsCache.get(task.spoken);
         if (cached != null && cached.length > 0) {
-            playTtsAudio(cached, () -> finishTtsTask(task, task.onDone));
+            playQueuedTtsAudio(task, cached);
             return;
         }
         new Thread(() -> {
@@ -1984,7 +2009,7 @@ public class ChatFragment extends Fragment {
                 }
                 mainHandler.post(() -> {
                     if (task.generation != ttsGeneration) return;
-                    playTtsAudio(audioData, () -> finishTtsTask(task, task.onDone));
+                    playQueuedTtsAudio(task, audioData);
                 });
             } catch (Exception ignored) {
                 if (task.generation == ttsGeneration) finishTtsTask(task, task.onDone);
@@ -2009,7 +2034,7 @@ public class ChatFragment extends Fragment {
                 + "?tex=" + java.net.URLEncoder.encode(spoken, "UTF-8")
                 + "&tok=" + token
                 + "&cuid=" + BAIDU_CUID
-                + "&ctp=1&lan=zh&spd=5&pit=5&vol=5&per=0";
+                + "&ctp=1&lan=zh&spd=5&pit=5&vol=5&per=0&aue=6";
         Request request = new Request.Builder().url(url).get().build();
         try (Response resp = client.newCall(request).execute()) {
             if (!resp.isSuccessful() || resp.body() == null) {
@@ -2034,9 +2059,6 @@ public class ChatFragment extends Fragment {
             lastSpokenReplyEndMs = speechEndedMs;
             if (onDone != null) onDone.run();
             playNextTts();
-            if (wakeEnabled && !ttsPlaying && ttsQueue.isEmpty() && wakeState == WSTATE_LISTEN
-                    && getActivity() instanceof MainActivity)
-                ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
         });
     }
 
@@ -2063,6 +2085,14 @@ public class ChatFragment extends Fragment {
         playTtsAudio(audioData, null);
     }
 
+    private void playQueuedTtsAudio(TtsTask task, byte[] audioData) {
+        activeReportPlayback = task.reportPlayback;
+        playTtsAudio(audioData, () -> {
+            if (task.reportPlayback != null) activeReportPlayback = null;
+            finishTtsTask(task, task.onDone);
+        });
+    }
+
     private void playTtsAudio(byte[] audioData, Runnable onDone) {
         try {
             if (ttsPlayer != null) {
@@ -2070,26 +2100,50 @@ public class ChatFragment extends Fragment {
                 ttsPlayer.release();
                 ttsPlayer = null;
             }
-            File tempFile = new File(requireContext().getCacheDir(), "tts_temp.mp3");
+            File tempFile = new File(requireContext().getCacheDir(), "tts_temp.wav");
             try (FileOutputStream fos = new FileOutputStream(tempFile)) {
                 fos.write(audioData);
             }
             ttsPlayer = new MediaPlayer();
+            if (wakeEchoCanceler != null && wakeEchoCanceler.getEnabled()) {
+                ttsPlayer.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build());
+            }
             ttsPlayer.setDataSource(tempFile.getAbsolutePath());
             ttsPlayer.setOnCompletionListener(mp -> {
+                playbackEchoReference = null;
                 mp.release();
                 ttsPlayer = null;
                 if (onDone != null) onDone.run();
             });
             ttsPlayer.prepare();
+            playbackEchoReference = PlaybackEchoReference.fromWav(audioData,
+                    android.os.SystemClock.elapsedRealtimeNanos());
+            Log.d("WAKE", "Playback PCM reference ready=" + (playbackEchoReference != null));
             ttsPlayer.start();
+            updatePlaybackClock(ttsPlayer, playbackEchoReference);
         } catch (Exception ignored) {
+            playbackEchoReference = null;
             if (onDone != null) onDone.run();
         }
     }
 
+    private void updatePlaybackClock(MediaPlayer player, PlaybackEchoReference reference) {
+        if (reference == null || ttsPlayer != player || playbackEchoReference != reference) return;
+        try {
+            reference.alignToPlayback(player.getTimestamp());
+        } catch (IllegalStateException e) {
+            return;
+        }
+        mainHandler.postDelayed(() -> updatePlaybackClock(player, reference), 150L);
+    }
+
     /** 立即停止语音播报（闭嘴按钮），并取消尚未播报的排队任务 */
     private void stopTts() {
+        activeReportPlayback = null;
+        playbackEchoReference = null;
         speechEpoch++;
         speechEndedMs = System.currentTimeMillis();
         // 使正在下载但尚未播放的旧任务失效，保证语音打断后不会“又自己说起来”。
@@ -2126,7 +2180,10 @@ public class ChatFragment extends Fragment {
                     AudioFormat.ENCODING_PCM_16BIT
             );
             wakeRecorder = new AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    PlaybackWakeDetector.AUDIO_PREPROCESSING_ENABLED
+                            && android.media.audiofx.AcousticEchoCanceler.isAvailable()
+                            ? MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                            : MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     WAKE_SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
@@ -2149,17 +2206,17 @@ public class ChatFragment extends Fragment {
                 return;
             }
             wakeRecorder.startRecording();
-            if (getActivity() instanceof MainActivity)
-                ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
             try {
-                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                if (PlaybackWakeDetector.AUDIO_PREPROCESSING_ENABLED && android.media.audiofx.NoiseSuppressor.isAvailable()) {
                     wakeNoiseSuppressor = android.media.audiofx.NoiseSuppressor.create(wakeRecorder.getAudioSessionId());
                     if (wakeNoiseSuppressor != null) wakeNoiseSuppressor.setEnabled(true);
                 }
-                if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                if (PlaybackWakeDetector.AUDIO_PREPROCESSING_ENABLED && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
                     wakeEchoCanceler = android.media.audiofx.AcousticEchoCanceler.create(wakeRecorder.getAudioSessionId());
                     if (wakeEchoCanceler != null) wakeEchoCanceler.setEnabled(true);
                 }
+                Log.i("WAKE", "AEC available=" + android.media.audiofx.AcousticEchoCanceler.isAvailable()
+                        + " enabled=" + (wakeEchoCanceler != null && wakeEchoCanceler.getEnabled()));
             } catch (RuntimeException error) { Log.w("WG-VOICE", "Device audio preprocessing unavailable"); }
             wakeInitRetries = 0;
             wakeActualRate = 16000;
@@ -2178,12 +2235,60 @@ public class ChatFragment extends Fragment {
             inDialogMode = false;
             wakeFollowUpDeadlineMs = 0;
 
+            android.content.res.AssetManager wakeAssets = requireContext().getAssets();
+            File wakeCache = requireContext().getCacheDir();
             wakeThread = new Thread(() -> {
+                PlaybackWakeDetector detector = null;
+                try {
+                    if (wakeActualRate == 16000) detector = new PlaybackWakeDetector(wakeAssets);
+                } catch (RuntimeException | LinkageError e) {
+                    Log.w("WAKE", "Local playback wake unavailable", e);
+                }
+                boolean detectingPlayback = false;
+                PlaybackAudioTrace trace = null;
+                Object tracedReport = null;
                 short[] buf = new short[640]; // 40ms @16k
                 while (wakeEnabled) {
                     int n = wakeRecorder.read(buf, 0, buf.length);
                     if (n <= 0) continue;
 
+                    PlaybackEchoReference reference = playbackEchoReference;
+                    Object report = activeReportPlayback;
+                    if (trace != null && report != tracedReport) {
+                        trace.close();
+                        trace = null;
+                    }
+                    if (detector != null && reference != null && ttsPlaying
+                            && (wakeState == WSTATE_LISTEN || wakeState == WSTATE_WAIT_TTS)) {
+                        if (!detectingPlayback) Log.i("WAKE", "Local playback wake active preprocessing=" + PlaybackWakeDetector.AUDIO_PREPROCESSING_ENABLED);
+                        detectingPlayback = true;
+                        if (report != null && report != tracedReport) {
+                            tracedReport = report;
+                            trace = PlaybackAudioTrace.startIfArmed(wakeCache);
+                        }
+                        if (detector.accept(reference, buf, n,
+                                android.os.SystemClock.elapsedRealtimeNanos(), trace)) {
+                            Log.i("WAKE", "Local playback keyword detected");
+                            mainHandler.post(() -> {
+                                if (ttsPlaying && playbackEchoReference == reference) {
+                                    onWakeRecognized("\u5c0f\u519c\u5c0f\u519c", true);
+                                }
+                            });
+                        }
+                        continue;
+                    }
+                    if (detectingPlayback && detector != null) {
+                        detector.reset();
+                        detectingPlayback = false;
+                        wakeSpeaking = false;
+                        wakeBuffer.reset();
+                        wakePreRoll.clear();
+                        wakeAboveFrames = 0;
+                    }
+                    if (PlaybackWakeDetector.AUDIO_PREPROCESSING_ENABLED
+                            && reference != null && ttsPlaying && wakeState != WSTATE_RECORD) {
+                        reference.suppress(buf, n, wakeActualRate, android.os.SystemClock.elapsedRealtimeNanos());
+                    }
                     double sum = 0;
                     for (int i = 0; i < n; i++) sum += buf[i] * buf[i];
                     double rms = Math.sqrt(sum / n);
@@ -2191,6 +2296,7 @@ public class ChatFragment extends Fragment {
 
                     if (wakeState == WSTATE_LISTEN || wakeState == WSTATE_WAIT_TTS) {
                         // ===== 监听唤醒词；AI播报期间也监听，以支持“小农小农”打断 =====
+                        boolean duringPlayback = ttsPlaying;
                         double startThreshold = Math.min(
                                 1800.0,
                                 Math.max(WAKE_MIN_START_THRESHOLD, wakeNoiseFloor * 2.6)
@@ -2207,7 +2313,9 @@ public class ChatFragment extends Fragment {
                             } else {
                                 wakeAboveFrames = 0;
                                 // 只在未说话时缓慢学习环境底噪，避免把人声当成噪声抬高阈值。
-                                wakeNoiseFloor = wakeNoiseFloor * 0.96 + Math.min(rms, 1200.0) * 0.04;
+                                if (!duringPlayback) {
+                                    wakeNoiseFloor = wakeNoiseFloor * 0.96 + Math.min(rms, 1200.0) * 0.04;
+                                }
                             }
                             if (wakeAboveFrames >= WAKE_START_FRAMES) {
                                 Log.d("WAKE", "LISTEN 有效人声 rms=" + (int) rms
@@ -2234,13 +2342,15 @@ public class ChatFragment extends Fragment {
                                 silentFrames = 0;
                             }
                             boolean ended = silentFrames >= WAKE_SILENT_LIMIT;
-                            boolean reachedMax = wakeSegmentFrames >= WAKE_MAX_SEGMENT_FRAMES;
+                            boolean reachedMax = wakeSegmentFrames >= (duringPlayback
+                                    ? PLAYBACK_WAKE_MAX_FRAMES : WAKE_MAX_SEGMENT_FRAMES);
                             if (ended || reachedMax) {
                                 wakeSpeaking = false;
                                 silentFrames = 0;
                                 byte[] audioData = wakeBuffer.toByteArray();
                                 wakeBuffer.reset();
-                                if (wakeVoicedFrames >= WAKE_MIN_VOICED_FRAMES) {
+                                if (wakeVoicedFrames >= (duringPlayback
+                                        ? WAKE_START_FRAMES : WAKE_MIN_VOICED_FRAMES)) {
                                     Log.d("WAKE", "唤醒录音结束 len=" + audioData.length
                                             + " voicedFrames=" + wakeVoicedFrames
                                             + " max=" + reachedMax);
@@ -2265,8 +2375,6 @@ public class ChatFragment extends Fragment {
                             mainHandler.post(() -> {
                                 if (wakeState == WSTATE_LISTEN) {
                                     statusText.setText("● 聆听已结束，请说“小农小农”唤醒");
-                                    if (getActivity() instanceof MainActivity)
-                                        ((MainActivity) getActivity()).showVoiceStatus("小农：等待唤醒，请说“小农小农”");
                                     statusText.setTextColor(Color.parseColor("#70D69B"));
                                 }
                             });
@@ -2288,7 +2396,7 @@ public class ChatFragment extends Fragment {
                                 && rms >= questionStartThreshold) {
                             questionVoicedFrames++;
                         }
-                        // Keep a short pre-roll instead of accumulating 15 seconds of silence.
+                        // Keep only a short pre-roll while waiting for speech.
                         if (wakeFollowUpDeadlineMs > 0 && questionVoicedFrames == 0 && wakeBuffer.size() > 16000) {
                             byte[] leading = wakeBuffer.toByteArray();
                             wakeBuffer.reset();
@@ -2320,7 +2428,7 @@ public class ChatFragment extends Fragment {
                         if (rms < questionEndThreshold && wakeTtsDoneMs > 0
                                 && (responseGraceFinished || questionVoicedFrames > 0)) {
                             silentFrames++;
-                            // 连续聆听窗口内还没开口时，不按短静音结束，改用 6 秒超时退出
+                            // 等待开口沿用独立的三秒超时。
                             if (silentFrames >= WAKE_SILENT_LIMIT
                                     && (wakeFollowUpDeadlineMs == 0 || questionVoicedFrames > 0)) {
                                 // 说完了：有人声才送识别；纯静音只累计次数，不制造问题文本
@@ -2344,6 +2452,8 @@ public class ChatFragment extends Fragment {
                         }
                     }
                 }
+                if (trace != null) trace.close();
+                if (detector != null) detector.close();
             }, "wake-listener");
             wakeThread.start();
         } catch (Exception e) {
@@ -2469,9 +2579,8 @@ public class ChatFragment extends Fragment {
         final boolean interruptingSpeech = interruptOnly || ttsPlaying || !ttsQueue.isEmpty()
                 || wakeState == WSTATE_WAIT_TTS
                 || System.currentTimeMillis() - speechEndedMs < 600L;
-        // 播报内容可能偶然包含一次“小农”。打断时要求用户连续叫两次，避免扬声器自唤醒。
-        if (interruptingSpeech && !containsRepeatedWakeWord(text)) {
-            Log.d("WAKE", "播报期间忽略非重复唤醒词 chars=" + text.length());
+        if (interruptingSpeech && !isPlaybackWakeWord(text)) {
+            Log.d("WAKE", "播报期间未命中打断唤醒词 chars=" + text.length());
             return;
         }
 
@@ -2504,6 +2613,12 @@ public class ChatFragment extends Fragment {
         statusText.setText("● 聆听中，请说");
         statusText.setTextColor(Color.parseColor("#FF8A80"));
         Toast.makeText(requireContext(), "我在，请说", Toast.LENGTH_SHORT).show();
+
+        if (interruptingSpeech) {
+            // 播报期间的录音可能含扬声器回声，重新开启一轮干净的录音。
+            speakFollowUpQuestion("我在，请说", "● 继续聆听，可直接说指令");
+            return;
+        }
 
         // 提取唤醒词后面的内容（用户可能连着说了问题）
         String question = "";
@@ -2578,12 +2693,25 @@ public class ChatFragment extends Fragment {
         return null;
     }
 
-    /** 播报打断只接受连续两次唤醒称呼，例如“小农小农”“小龙小龙”。 */
+    private boolean isPlaybackWakeWord(String text) {
+        if (containsRepeatedWakeWord(text)) return true;
+        // If the speaker itself mentions a wake alias, require a double call.
+        if (findWakeWord(lastSpokenReply) != null) return false;
+        String compact = text.replaceAll("[\\s，。！？、,.!?；;：:]", "");
+        for (String alias : WAKE_WORD_ALIASES) {
+            if (alias.equals(compact)) return true;
+        }
+        return false;
+    }
+
+    /** 接受连续两次明确别名，包括识别出两种不同的近音字。 */
     private boolean containsRepeatedWakeWord(String text) {
         if (text == null) return false;
         String compact = text.replaceAll("[\\s，。！？、,.!?；;：:]", "");
         for (String alias : WAKE_WORD_ALIASES) {
-            if (compact.contains(alias + alias)) return true;
+            for (String second : WAKE_WORD_ALIASES) {
+                if (compact.contains(alias + second)) return true;
+            }
         }
         for (int i = 0; i + 3 < compact.length(); i++) {
             String first = compact.substring(i, i + 2);
@@ -2623,7 +2751,7 @@ public class ChatFragment extends Fragment {
         }
         statusText.setText("● 识别中");
         statusText.setTextColor(Color.parseColor("#FFB74D"));
-        if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).showVoiceStatus("小农：正在识别，请稍候");
+        final long recognitionStarted = android.os.SystemClock.elapsedRealtime();
 
         new Thread(() -> {
             try {
@@ -2664,6 +2792,9 @@ public class ChatFragment extends Fragment {
                 mainHandler.post(() -> {
                     reportSpeechRecognitionFailure("语音识别连接失败，请检查网络后重说");
                 });
+            } finally {
+                Log.d("WAKE", "Question ASR elapsedMs="
+                        + (android.os.SystemClock.elapsedRealtime() - recognitionStarted));
             }
         }, "question-asr").start();
     }

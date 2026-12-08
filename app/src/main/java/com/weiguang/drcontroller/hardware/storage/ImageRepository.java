@@ -7,6 +7,10 @@ import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -37,7 +41,8 @@ public final class ImageRepository {
     public enum ImageType {
         CAMERA("Camera", "摄像头"),
         THERMAL("Thermal", "热成像"),
-        XRAY("XRay", "X-Ray");
+        XRAY("XRay", "X-Ray"),
+        RADAR_PHASE("RadarPhase", "毫米波相位图");
 
         private final String folderName;
         private final String displayName;
@@ -175,7 +180,11 @@ public final class ImageRepository {
 
         IO_EXECUTOR.execute(() -> {
             Uri uri = null;
+            Bitmap outputBitmap = safeBitmap;
             try {
+                if (type == ImageType.THERMAL) {
+                    outputBitmap = fitThermalToRgbFrame(safeBitmap);
+                }
                 ContentResolver resolver = context
                         .getApplicationContext()
                         .getContentResolver();
@@ -197,7 +206,7 @@ public final class ImageRepository {
                 }
 
                 try (OutputStream output = resolver.openOutputStream(uri)) {
-                    if (output == null || !safeBitmap.compress(
+                    if (output == null || !outputBitmap.compress(
                             Bitmap.CompressFormat.PNG,
                             100,
                             output
@@ -212,9 +221,27 @@ public final class ImageRepository {
                 deleteQuietly(context, uri);
                 postError(callback, "保存失败：" + safeMessage(exception));
             } finally {
+                if (outputBitmap != safeBitmap) outputBitmap.recycle();
                 safeBitmap.recycle();
             }
         });
+    }
+
+    private static Bitmap fitThermalToRgbFrame(Bitmap source) {
+        final int width = 640;
+        final int height = 480;
+        if (source.getWidth() == width && source.getHeight() == height) return source;
+        Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(frame);
+        canvas.drawColor(Color.BLACK);
+        float scale = Math.min((float) width / source.getWidth(), (float) height / source.getHeight());
+        float scaledWidth = source.getWidth() * scale;
+        float scaledHeight = source.getHeight() * scale;
+        float left = (width - scaledWidth) / 2f;
+        float top = (height - scaledHeight) / 2f;
+        canvas.drawBitmap(source, null, new RectF(left, top, left + scaledWidth, top + scaledHeight),
+                new Paint(Paint.FILTER_BITMAP_FLAG));
+        return frame;
     }
 
 
@@ -465,6 +492,9 @@ public final class ImageRepository {
                 + (name == null ? "" : name)).toLowerCase(Locale.ROOT);
         if (source.contains("thermal")) {
             return ImageType.THERMAL;
+        }
+        if (source.contains("radarphase")) {
+            return ImageType.RADAR_PHASE;
         }
         if (source.contains("xray") || source.contains("x-ray")) {
             return ImageType.XRAY;

@@ -57,6 +57,7 @@ public final class HikThermalSdkBridge {
     }
 
     public interface Listener {
+        default void onReconnecting() { }
         void onStatus(String status);
         void onFrame(Bitmap bitmap);
         void onError(String error);
@@ -110,8 +111,16 @@ public final class HikThermalSdkBridge {
         if (active == null) return;
         recoveringStream = true;
         active.post(() -> {
-            notifyError("热成像未收到画面，正在自动重连");
+            if (!running || android.os.SystemClock.elapsedRealtime()
+                    - Math.max(streamStartedMs, lastFrameMs) < retryAfterMs) {
+                recoveringStream = false;
+                return;
+            }
+            for (Listener listener : listeners) {
+                try { listener.onReconnecting(); } catch (Throwable ignored) { }
+            }
             stopInternal();
+            ThermalFrameManager.getInstance().disconnect();
             emptyStreamRetries++;
             recoveringStream = false;
             start();
@@ -228,7 +237,9 @@ public final class HikThermalSdkBridge {
                         .invoke(api, userId, adjust);
                 if (read) {
                     // Verified on this module: 0=none, 1=180 degrees, 2=vertical, 3=horizontal.
-                    set(adjust, "byImageFlipStyle", (byte) 1); // mounted orientation: 180 degrees, no mirror
+                    // Horizontal flip matches the former vertical flip plus UI rotation.
+                    // Apply it before the device draws the temperature text.
+                    set(adjust, "byImageFlipStyle", (byte) 3);
                     boolean applied = (Boolean) apiClass
                             .getMethod("USB_SetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, adjust);
@@ -237,9 +248,9 @@ public final class HikThermalSdkBridge {
                             .getMethod("USB_GetImageVideoAdjust", int.class, adjustClass)
                             .invoke(api, userId, verified);
                     int actualStyle = readBack ? getInt(verified, "byImageFlipStyle") : -1;
-                    Log.i(TAG, "device thermal flip requested=1 applied=" + applied
+                    Log.i(TAG, "device thermal flip requested=3 applied=" + applied
                             + " readBack=" + actualStyle);
-                    if (actualStyle != 1) {
+                    if (actualStyle != 3) {
                         Log.w(TAG, "thermal orientation setting could not be confirmed");
                     }
                 } else {

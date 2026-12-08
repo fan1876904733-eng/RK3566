@@ -69,6 +69,7 @@ public final class CaseRepository {
         private ImageRepository.ImageRecord cameraImage;
         private ImageRepository.ImageRecord thermalImage;
         private ImageRepository.ImageRecord xrayImage;
+        private ImageRepository.ImageRecord radarPhaseImage;
         private final List<ImageRepository.ImageRecord> allImages = new ArrayList<>();
         private RadarSnapshot radarSnapshot;
         private String aiReport;
@@ -91,6 +92,8 @@ public final class CaseRepository {
                 thermalImage = newer(thermalImage, record);
             } else if (record.getImageType() == ImageRepository.ImageType.XRAY) {
                 xrayImage = newer(xrayImage, record);
+            } else if (record.getImageType() == ImageRepository.ImageType.RADAR_PHASE) {
+                radarPhaseImage = newer(radarPhaseImage, record);
             }
         }
 
@@ -108,6 +111,7 @@ public final class CaseRepository {
         public ImageRepository.ImageRecord getCameraImage() { return cameraImage; }
         public ImageRepository.ImageRecord getThermalImage() { return thermalImage; }
         public ImageRepository.ImageRecord getXrayImage() { return xrayImage; }
+        public ImageRepository.ImageRecord getRadarPhaseImage() { return radarPhaseImage; }
         public RadarSnapshot getRadarSnapshot() { return radarSnapshot; }
         public String getAiReport() { return aiReport; }
         /** 用户自定义名称；未命名时返回 null（界面回退显示拍摄时间） */
@@ -139,7 +143,7 @@ public final class CaseRepository {
     private static final String PREFIX_RADAR_TIME = "radar_time_";
 
     private static final Pattern FILE_PATTERN = Pattern.compile(
-            "^WG_(\\d{8}_\\d{6}_\\d{3})_(Camera|Thermal|XRay)(?: \\(\\d+\\))?\\..+$",
+            "^WG_(\\d{8}_\\d{6}_\\d{3})_(Camera|Thermal|XRay|RadarPhase)(?: \\(\\d+\\))?\\..+$",
             Pattern.CASE_INSENSITIVE
     );
 

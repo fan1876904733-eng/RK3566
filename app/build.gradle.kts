@@ -15,8 +15,8 @@ fun buildConfigString(value: String): String = "\"${value.replace("\\", "\\\\").
 android {
     namespace = "com.weiguang.drcontroller"
     compileSdk {
-        version = release(36) {
-            minorApiLevel = 1
+        version = release(37) {
+            minorApiLevel = 2
         }
     }
 
@@ -66,6 +66,7 @@ android {
 }
 
 dependencies {
+    implementation("cn.enaium.webrtc:webrtc-aec3-kmp-android:1.0.4-rolling.pRJneQThJ")
 
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.14.0")
@@ -74,7 +75,10 @@ dependencies {
 
     // AI 助手
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.json:json:20231013")
+    constraints {
+        // ?? CameraX ????????????????
+        implementation("com.google.guava:guava:33.7.2-android")
+    }
 
     // 百度语音唤醒 SDK
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar"))))

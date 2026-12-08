@@ -16,8 +16,10 @@ import com.weiguang.drcontroller.hardware.storage.CaseRepository;
 public class AiReportFragment extends Fragment {
     private static final String ARG_CASE_ID = "case_id";
 
+    /** 使用报告详情布局创建页面。 */
     public AiReportFragment() { super(R.layout.fragment_ai_report); }
 
+    /** 通过案例 ID 创建可由 Android 恢复的报告页。 */
     public static AiReportFragment newInstance(String caseId) {
         AiReportFragment fragment = new AiReportFragment();
         Bundle args = new Bundle();
@@ -26,6 +28,7 @@ public class AiReportFragment extends Fragment {
         return fragment;
     }
 
+    /** 载入已保存的报告、记录阅读状态并绑定返回操作。 */
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle state) {
         super.onViewCreated(view, state);

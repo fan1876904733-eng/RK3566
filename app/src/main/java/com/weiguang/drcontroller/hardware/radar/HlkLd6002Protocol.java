@@ -274,7 +274,8 @@ public final class HlkLd6002Protocol {
                     totalPhase,
                     breathPhase,
                     heartPhase,
-                    System.currentTimeMillis()
+                    System.currentTimeMillis(),
+                    type == TYPE_PHASE
             ));
         }
     }

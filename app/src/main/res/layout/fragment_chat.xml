@@ -157,14 +157,6 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:text="DR 设备助手 · 影像分析 · 设备控制 · 随时为你解答"
-                android:textColor="#6F8CA0"
-                android:textSize="11sp" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="你可以这样问我"
                 android:textColor="#5C7A8E"

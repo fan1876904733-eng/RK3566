@@ -284,39 +284,11 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="1"
                     android:text="微光智造多模态影像终端"
                     android:textColor="#8AA4C8"
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- slogan：三道斜杠装饰 + 文字 -->
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.05"
-                    android:text="///"
-                    android:textColor="#00E5FF"
-                    android:textSize="16sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:gravity="end"
-                    android:letterSpacing="0.06"
-                    android:text="科技赋能农业 · 影像洞察生命"
-                    android:textColor="#00AAFF"
-                    android:textSize="12sp" />
-            </LinearLayout>
 
         </LinearLayout>
 
@@ -382,6 +354,15 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="0.8"
                     android:text="● 毫米波雷达待连接"
+                    android:textColor="#FFAA00"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/assistantStatusText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="0.8"
+                    android:text="● 小农已关闭"
                     android:textColor="#FFAA00"
                     android:textSize="10sp" />
 
