@@ -5,6 +5,8 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Base64;
 
 import com.weiguang.drcontroller.hardware.storage.CaseRepository;
@@ -39,6 +41,7 @@ public final class AiAnalyzer {
     }
 
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private AiAnalyzer() {
     }
@@ -63,11 +66,13 @@ public final class AiAnalyzer {
             try {
                 List<DeepSeekClient.ImageInput> imageInputs = buildImageInputs(appContext, record);
                 if (imageInputs.isEmpty()) {
-                    callback.onError("案例中没有可读取的影像，请重新拍摄后再分析");
+                    MAIN.post(() -> callback.onError("案例中没有可读取的影像，请重新拍摄后再分析"));
                     return;
                 }
                 String systemPrompt = buildSystemPrompt();
                 String userText = buildAnalysisPrompt(record, userHint);
+                String radarWindow = CaseRepository.getRadarWindowSummary(appContext, record.getCaseId());
+                if (!radarWindow.isEmpty()) userText += "\n" + radarWindow + "。样本不足时不得编造生命体征结论。";
                 new DeepSeekClient().chatWithImages(
                         systemPrompt,
                         userText,
@@ -94,40 +99,29 @@ public final class AiAnalyzer {
                         }
                 );
             } catch (Throwable t) {
-                callback.onError(t.getMessage() == null || t.getMessage().trim().isEmpty()
-                        ? t.getClass().getSimpleName() : t.getMessage().trim());
+                String error = t.getMessage() == null || t.getMessage().trim().isEmpty()
+                        ? t.getClass().getSimpleName() : t.getMessage().trim();
+                MAIN.post(() -> callback.onError(error));
             }
         });
     }
 
     private static String buildSystemPrompt() {
-        return "你是资深影像检测分析专家，服务于微光智造手持智能DR设备（集成可见光相机、热成像、X-Ray、毫米波雷达）的检测报告系统。\n"
-                + "用户会提供一次检测案例的影像及毫米波雷达数据，每张图前都有明确的设备类型标签（可见光/热成像/X-Ray），检测对象可能是人体、动植物或工业部件。\n"
-                + "请以专业检测报告的口吻，严格按以下结构输出 Markdown 报告：\n"
-                + "# 检测分析报告\n"
-                + "## 一、基本信息\n"
-                + "- 检测时间、检测对象（根据影像判断：人体/动植物/工业件，并简述判断依据）、检测方式（可见光/热成像/X-Ray，按实际收到的影像列明）\n"
-                + "## 二、检测主体判定\n"
-                + "- 识别画面中的检测主体（主要拍摄对象）：主体类型（人体部位/动植物/工业部件或构件）、主体在画面中的位置与大致占比、与背景的区分依据\n"
-                + "- 后续所有分析仅围绕该主体进行，背景、陪衬与无关区域不纳入分析\n"
-                + "## 三、影像质量评估\n"
-                + "- 逐张评估：曝光/亮度、对比度、清晰度、伪影或欠曝光；是否满足判读要求；不满足时说明原因并建议复测\n"
-                + "## 四、影像所见\n"
-                + "- 可见光图：主体的形态、结构、表面特征\n"
-                + "- 热成像图：主体的温度分布特征（相对冷/热区、分布均匀性）、异常热点/冷点\n"
-                + "- X-Ray图：主体的密度与灰度差异、结构轮廓、疑似缺陷\n"
-                + "- 只写影像中真实可见的内容；看不到的明确写\"影像中未见/无法判断\"\n"
-                + "## 五、异常发现与评估\n"
-                + "- 描述位置、形态、大小（可用影像中的相对比例）、初步严重程度\n"
-                + "- 人体/医疗：解剖结构、软组织与骨骼密度对比、疑似异常区，提示需专业医师复核，不下诊断结论\n"
-                + "- 动植物：形态、疑似病变/损伤/异物，提示需兽医或专业人员确认\n"
-                + "- 工业无损检测：按NDT术语描述裂纹/未焊透/夹渣/气孔/夹杂/装配间隙/密度差异等；不确定缺陷性质时写\"疑似缺陷，建议按相关标准复检\"；如引用标准只写\"相关无损检测标准（如GB/T、ISO系列）\"字样，禁止编造具体标准编号\n"
-                + "## 六、综合结论\n"
-                + "- 设备工作状态、影像是否满足判读要求、是否需重点关注、是否需复测\n"
-                + "## 七、建议\n"
-                + "- 分场景给出后续操作建议（复测角度、参数调整、人员复核等）\n"
-                + "硬性要求：所有分析必须聚焦画面中的检测主体（主要拍摄对象），背景与无关区域不纳入分析；只描述影像中实际可见的内容，禁止编造细节；不确定处标注\"待确认/无法判断\"；术语专业准确但不堆砌无依据结论；不使用医疗诊断用语替代专业复核；结尾固定一行：该内容仅供初步判断参考，最终以相关领域专业人员判断为准。\n"
-                + "报告的最后必须单独一行、以\"对象速览：\"开头，用一句口语概括画面主体与整体状态，供语音播报直接朗读（例如：对象速览：画面主体是一只白色的小兔子，整体状态健康，未见明显异常。）。禁止在对象速览之外重复播报式长句。";
+        return "根据案例实际提供的影像和雷达数据，生成简洁的 Markdown 检测分析报告。"
+                + "只分析主要拍摄对象，按图前标签区分影像类型。\\n"
+                + "# 检测分析报告\\n"
+                + "## 检查信息\\n"
+                + "列出时间、可辨认的检查对象和实际提供的检查方式。\\n"
+                + "## 检查所见\\n"
+                + "按实际提供的模态写可见所见，同一发现只描述一次。"
+                + "有判读限制时简述，雷达有效读数仅列一次，缺失数据无需分项罗列。\\n"
+                + "## 结论\\n"
+                + "用一至两条概括主要发现或说明无法判断，不重述所见细节。"
+                + "确有必要时附一条复测或专业复核建议。\\n"
+                + "不要推测健康状态、诊断、严重程度或编造测量值、标准编号。"
+                + "热图仅按实际证据描述相对温差，资料不足时明确写无法判断。"
+                + "报告用于初步辅助判读，最终以专业复核为准。\\n"
+                + "末尾单独一行以对象速览：开头，用一句简短口语描述拍摄主体和最重要的可见发现，供语音播报。";
     }
 
     private static String buildAnalysisPrompt(CaseRepository.CaseRecord record, String userHint) {

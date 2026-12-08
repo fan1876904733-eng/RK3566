@@ -18,6 +18,7 @@ public final class RadarReading {
     private final float breathPhase;
     private final float heartPhase;
     private final long dataTimeMillis;
+    private final boolean phaseFrame;
 
     public RadarReading(
             boolean connected,
@@ -44,6 +45,13 @@ public final class RadarReading {
             float heartPhase,
             long dataTimeMillis
     ) {
+        this(connected, deviceName, targetStatus, distance, breathRate, heartRate,
+                totalPhase, breathPhase, heartPhase, dataTimeMillis, false);
+    }
+
+    RadarReading(boolean connected, String deviceName, String targetStatus, String distance,
+                 String breathRate, String heartRate, float totalPhase, float breathPhase,
+                 float heartPhase, long dataTimeMillis, boolean phaseFrame) {
         this.connected = connected;
         this.deviceName = deviceName;
         this.targetStatus = targetStatus;
@@ -54,7 +62,10 @@ public final class RadarReading {
         this.breathPhase = breathPhase;
         this.heartPhase = heartPhase;
         this.dataTimeMillis = dataTimeMillis;
+        this.phaseFrame = phaseFrame;
     }
+
+    public boolean isPhaseFrame() { return phaseFrame; }
 
     public static RadarReading empty() {
         return new RadarReading(

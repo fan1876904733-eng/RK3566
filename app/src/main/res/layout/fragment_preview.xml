@@ -9,7 +9,8 @@
         android:layout_height="match_parent"
         android:layout_gravity="center"
         android:keepScreenOn="true"
-        android:rotation="180" />
+        android:rotation="180"
+        android:scaleX="-1" />
 
     <View
         android:id="@+id/cameraBlackMask"

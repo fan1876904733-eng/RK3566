@@ -228,7 +228,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:background="@drawable/bg_menu_normal"
-                    android:drawableStart="@drawable/ic_menu_ai"
+                    android:drawableStart="@drawable/ic_menu_assistant"
                     android:drawablePadding="8dp"
                     android:gravity="start|center_vertical"
                     android:minHeight="32dp"
@@ -382,6 +382,15 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="0.8"
                     android:text="● 毫米波雷达待连接"
+                    android:textColor="#FFAA00"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/assistantStatusText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="0.8"
+                    android:text="● 小农已关闭"
                     android:textColor="#FFAA00"
                     android:textSize="10sp" />
 

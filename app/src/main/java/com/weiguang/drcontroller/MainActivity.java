@@ -59,6 +59,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String KEY_BOOT_LOCK_ENABLED = "boot_lock_enabled";
     private static final String ACTION_USB_RADAR_PERMISSION =
             "com.weiguang.drcontroller.USB_RADAR_PERMISSION";
+    private static final String ACTION_USB_THERMAL_PERMISSION = "com.weiguang.drcontroller.USB_THERMAL_STARTUP_PERMISSION";
 
 
     private static final int IMMERSIVE_FLAGS =
@@ -118,6 +119,12 @@ public class MainActivity extends AppCompatActivity {
     private boolean thermalConnected;
     private boolean xrayConnected;
     private RadarReading latestRadarReading = RadarReading.empty();
+    private static final int RADAR_PHASE_BUFFER_SIZE = 240;
+    private final java.util.ArrayDeque<RadarReading> radarPhaseBuffer = new java.util.ArrayDeque<>();
+
+    public java.util.List<RadarReading> getRadarPhaseSamples() {
+        return new java.util.ArrayList<>(radarPhaseBuffer);
+    }
 
     private UsbManager usbManager;
     private HlkLd6002RadarAdapter radarAdapter;
@@ -128,6 +135,13 @@ public class MainActivity extends AppCompatActivity {
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            if (ACTION_USB_THERMAL_PERMISSION.equals(action)) {
+                if (device != null && device.getVendorId() == 0x2bdf && device.getProductId() == 0x0101
+                        && intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                    com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.getInstance(MainActivity.this).start();
+                else updateThermalStatus(false, "热成像等待USB授权");
+                return;
+            }
 
             if (ACTION_USB_RADAR_PERMISSION.equals(action)) {
                 if (device != null
@@ -141,13 +155,22 @@ public class MainActivity extends AppCompatActivity {
             }
 
             if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+                if (device != null && device.getVendorId() == 0x2bdf && device.getProductId() == 0x0101) {
+                    thermalPermissionRequestedFor = null;
+                    tryAutoConnectThermal();
+                }
                 if (HlkLd6002RadarAdapter.isSupportedDevice(device)) {
-                    tryAutoConnectRadar(false);
+                    radarPermissionRequestedFor = null;
+                    tryAutoConnectRadar(true);
                 }
                 return;
             }
 
             if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                if (device != null && device.getVendorId() == 0x2bdf && device.getProductId() == 0x0101) {
+                    com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.getInstance(MainActivity.this).stop();
+                    updateThermalStatus(false, "热成像已断开");
+                }
                 if (device != null
                         && connectedRadarUsbDevice != null
                         && device.getDeviceId() == connectedRadarUsbDevice.getDeviceId()) {
@@ -165,6 +188,45 @@ public class MainActivity extends AppCompatActivity {
     private com.weiguang.drcontroller.ui.ChatFragment chatFragment;
     private Fragment currentPageFragment;
     private boolean latestMiniHostConnected = false;
+    private TextView assistantStatusText;
+    private com.weiguang.drcontroller.hardware.camera.BackgroundCameraController backgroundCamera;
+    private boolean cameraPermissionRequested;
+    private String radarPermissionRequestedFor;
+    private String thermalPermissionRequestedFor;
+    private final com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.Listener startupThermalListener =
+            new com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.Listener() {
+        @Override public void onReconnecting() { updateThermalStatus(false, "热成像正在自动重连"); }
+        @Override public void onStatus(String status) { }
+        @Override public void onFrame(android.graphics.Bitmap frame) { if (!thermalConnected) updateThermalStatus(true, "热成像已自动连接"); }
+        @Override public void onError(String error) { updateThermalStatus(false, error); }
+    };
+    private final Runnable reconnectDevices = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                if (!(currentPageFragment instanceof PreviewFragment) && backgroundCamera != null) backgroundCamera.start();
+            } else if (!cameraPermissionRequested) {
+                cameraPermissionRequested = true;
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, 3003);
+            }
+            tryAutoConnectThermal();
+            if (!latestRadarReading.isConnected() && connectedRadarUsbDevice == null) {
+                UsbDevice device = findLd6002UsbDevice();
+                boolean request = device != null && !device.getDeviceName().equals(radarPermissionRequestedFor);
+                if (request) radarPermissionRequestedFor = device.getDeviceName();
+                tryAutoConnectRadar(request);
+            }
+            getWindow().getDecorView().postDelayed(this, 5000L);
+        }
+    };
+    private final android.os.Handler inspectionHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private com.weiguang.drcontroller.hardware.InspectionFlow inspectionFlow;
+    private final java.util.ArrayList<RadarReading> inspectionRadar = new java.util.ArrayList<>();
+    private long inspectionRadarEnd;
+    private String inspectionHint;
+    private boolean inspectionExposureSent;
+    private AlertDialog inspectionWaitDialog;
+    private final Runnable inspectionTimeout = this::checkInspectionImageTimeout;
     private String latestMiniHostName = "--";
     private String latestMiniHostMessage = "等待迷你主机连接";
     private final BluetoothXrayManager.Listener mainXrayListener =
@@ -244,7 +306,8 @@ public class MainActivity extends AppCompatActivity {
         if (Math.abs(validTime - now) > 10L * 60L * 1000L) {
             validTime = now;
         }
-        String caseId = ImageRepository.buildCaptureId(validTime);
+        String caseId = inspectionRunning && inspectionFlow != null
+                ? inspectionFlow.caseId : ImageRepository.buildCaptureId(validTime);
         CaseRepository.saveAiReport(MainActivity.this, caseId, reportText);
         CaseRepository.ensureCaseTime(MainActivity.this, caseId, validTime);
         Toast.makeText(
@@ -263,12 +326,23 @@ public class MainActivity extends AppCompatActivity {
         if (Math.abs(validCaptureTime - now) > 10L * 60L * 1000L) {
             validCaptureTime = now;
         }
-        String caseId = ImageRepository.buildCaptureId(validCaptureTime);
-        CaseRepository.activateCase(MainActivity.this, caseId, validCaptureTime);
-        CaseRepository.saveRadarSnapshot(MainActivity.this, caseId, latestRadarReading, validCaptureTime);
+        final com.weiguang.drcontroller.hardware.InspectionFlow receivingInspection = inspectionFlow;
+        boolean matchesInspection = inspectionRunning && receivingInspection != null && receivingInspection.acceptsXray();
+        String caseId = matchesInspection ? receivingInspection.caseId : ImageRepository.buildCaptureId(validCaptureTime);
+        if (matchesInspection) CaseRepository.activateCase(this, caseId, validCaptureTime);
+        else registerCaseCapture(caseId, validCaptureTime);
         updateXrayStatus(true, "X-Ray图像已接收，正在归档");
         ImageRepository.saveXrayBytes(MainActivity.this, imageBytes, validCaptureTime, caseId, new ImageRepository.SaveCallback() {
-            @Override public void onSaved(Uri uri) { updateXrayStatus(true, ""); Toast.makeText(MainActivity.this, "✓ 图片传输成功", Toast.LENGTH_SHORT).show(); }
+            @Override public void onSaved(Uri uri) {
+                updateXrayStatus(true, "");
+                Toast.makeText(MainActivity.this, "✓ 图片传输成功", Toast.LENGTH_SHORT).show();
+                if (matchesInspection && inspectionFlow == receivingInspection && inspectionRunning) {
+                    receivingInspection.xrayComplete();
+                    inspectionHandler.removeCallbacks(inspectionTimeout);
+                    if (inspectionWaitDialog != null) inspectionWaitDialog.dismiss();
+                    maybeAnalyzeInspection();
+                }
+            }
             @Override public void onError(String message) { updateXrayStatus(true, "X-Ray已显示，保存失败"); }
         });
     }
@@ -291,13 +365,7 @@ public class MainActivity extends AppCompatActivity {
         // 与 WiFi 路径保持一致：每帧都新建独立案例，
         // 避免与 WiFi 路径的活跃案例互相覆盖导致历史记录错乱
         String caseId = ImageRepository.buildCaptureId(validCaptureTime);
-        CaseRepository.activateCase(MainActivity.this, caseId, validCaptureTime);
-        CaseRepository.saveRadarSnapshot(
-                MainActivity.this,
-                caseId,
-                latestRadarReading,
-                validCaptureTime
-        );
+        registerCaseCapture(caseId, validCaptureTime);
         archiveCompanionFrames(caseId);
         updateXrayStatus(true, "X-Ray图像已接收，正在归档");
         final String archiveCaseId = caseId;
@@ -368,6 +436,12 @@ public class MainActivity extends AppCompatActivity {
 
         bindViews();
         setButtonEvents();
+        backgroundCamera = new com.weiguang.drcontroller.hardware.camera.BackgroundCameraController(this,
+                (connected, message) -> runOnUiThread(() -> {
+                    if (!(currentPageFragment instanceof PreviewFragment) && cameraConnected != connected)
+                        updateCameraStatus(connected, message);
+                }));
+        com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.getInstance(this).addListener(startupThermalListener);
 
         usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         radarAdapter = new HlkLd6002RadarAdapter(this);
@@ -385,7 +459,7 @@ public class MainActivity extends AppCompatActivity {
         // 如果系统已经保存了USB授权，开机后自动恢复LD6002连接；
         // 首次授权仍由用户点击右侧“连接毫米波雷达”触发。
         getWindow().getDecorView().postDelayed(
-                () -> tryAutoConnectRadar(false),
+                reconnectDevices,
                 900L
         );
 
@@ -416,6 +490,7 @@ public class MainActivity extends AppCompatActivity {
         thermalConnectionText = findViewById(R.id.thermalConnectionText);
         xrayConnectionText = findViewById(R.id.xrayConnectionText);
         radarSummaryText = findViewById(R.id.systemConnectionText);
+        assistantStatusText = findViewById(R.id.assistantStatusText);
 
         radarPanel = findViewById(R.id.radarPanel);
         radarPanelSpacer = findViewById(R.id.radarPanelSpacer);
@@ -514,6 +589,7 @@ public class MainActivity extends AppCompatActivity {
             String description,
             RadarPanelMode panelMode
     ) {
+        if (backgroundCamera != null && fragment instanceof PreviewFragment) backgroundCamera.stopForPreview();
         FragmentManager fm = getSupportFragmentManager();
         // 立即执行排队中的页面切换事务：连续快速点击/语音连发指令时，上一次的
         // add/hide/remove 可能还在排队未执行，若此时基于过时快照做清理决策，
@@ -548,6 +624,10 @@ public class MainActivity extends AppCompatActivity {
         // 同步完成隐藏/移除/显示，避免旧 View 在下一帧继续参与绘制形成残影。
         tx.commitNowAllowingStateLoss();
         currentPageFragment = fragment;
+        if (backgroundCamera != null && !(fragment instanceof PreviewFragment))
+            getWindow().getDecorView().postDelayed(() -> {
+                if (!(currentPageFragment instanceof PreviewFragment) && !isDestroyed()) backgroundCamera.start();
+            }, 500L);
 
         // 设备首页按设计稿隐藏底部状态条，其他页面保留
         if (bottomStatusBar != null) {
@@ -689,6 +769,17 @@ public class MainActivity extends AppCompatActivity {
     public void updateRadarReading(RadarReading reading) {
         runOnUiThread(() -> {
             latestRadarReading = reading == null ? RadarReading.empty() : reading;
+            if (!latestRadarReading.isConnected()) {
+                radarPhaseBuffer.clear();
+            } else if (latestRadarReading.isPhaseFrame()) {
+                if (radarPhaseBuffer.size() == RADAR_PHASE_BUFFER_SIZE) radarPhaseBuffer.removeFirst();
+                radarPhaseBuffer.addLast(latestRadarReading);
+            }
+            if (inspectionRunning && inspectionFlow != null
+                    && android.os.SystemClock.elapsedRealtime() < inspectionRadarEnd
+                    && latestRadarReading.isConnected()
+                    && (inspectionRadar.isEmpty() || inspectionRadar.get(inspectionRadar.size() - 1).getDataTimeMillis()
+                    != latestRadarReading.getDataTimeMillis())) inspectionRadar.add(latestRadarReading);
             if (radarSummaryText != null) {
                 radarSummaryText.setText(
                         latestRadarReading.isConnected()
@@ -777,6 +868,19 @@ public class MainActivity extends AppCompatActivity {
 
         CaseRepository.activateCase(this, caseId, validCaptureTime);
         CaseRepository.saveRadarSnapshot(this, caseId, radarAtCapture, validCaptureTime);
+        if (!radarAtCapture.isConnected() || radarPhaseBuffer.isEmpty()) return;
+        android.graphics.Bitmap graph = com.weiguang.drcontroller.ui.RadarPhaseView.renderSnapshot(
+                this, getRadarPhaseSamples());
+        if (graph == null) return;
+        ImageRepository.saveBitmap(this, graph, ImageRepository.ImageType.RADAR_PHASE, caseId,
+                new ImageRepository.SaveCallback() {
+                    @Override public void onSaved(Uri uri) { }
+                    @Override public void onError(String message) {
+                        android.util.Log.w("WG-RADAR", "Phase image save failed: " + message);
+                        Toast.makeText(MainActivity.this, "相位图保存失败：" + message, Toast.LENGTH_SHORT).show();
+                    }
+                });
+        graph.recycle();
     }
 
     public void openAiForCase(String caseId) {
@@ -787,6 +891,28 @@ public class MainActivity extends AppCompatActivity {
                 "选择历史案例进行AI辅助分析并保存报告",
                 RadarPanelMode.HIDDEN
         );
+    }
+
+    /** The visible case, including a selection made with the AI page spinner. */
+    public String getCurrentCaseId() {
+        if (currentPageFragment instanceof AiFragment) {
+            return ((AiFragment) currentPageFragment).getSelectedCaseId();
+        }
+        if (currentPageFragment != null && currentPageFragment.getArguments() != null) {
+            return currentPageFragment.getArguments().getString("case_id");
+        }
+        return null;
+    }
+
+    public void navigateUpByCommand() {
+        if (currentPageFragment instanceof AiReportFragment) {
+            openAiForCase(getCurrentCaseId());
+        } else if (currentPageFragment instanceof CaseDetailFragment
+                || currentPageFragment instanceof AiFragment) {
+            openHistoryPage();
+        } else {
+            openHomePageByCommand();
+        }
     }
 
     public void openAiReport(String caseId) {
@@ -842,6 +968,9 @@ public class MainActivity extends AppCompatActivity {
 
     /** 语音指令"同时拍照"：打开摄像头页并自动拍一张（实时图+热成像） */
     public void capturePairedPhotoByCommand() {
+        long now = System.currentTimeMillis();
+        if (now - lastCaptureCommandMs < 6000L) return; // 同一句话被重复识别时只拍一次
+        lastCaptureCommandMs = now;
         PreviewFragment preview = new PreviewFragment(true);
         // 记录最近一次拍摄的案例 ID，供小农"刚才那条"多轮指令打开
         preview.setCaseCaptureListener((caseId, timeMillis) -> lastCapturedCaseId = caseId);
@@ -870,6 +999,31 @@ public class MainActivity extends AppCompatActivity {
 
     private String lastCapturedCaseId;
 
+    /** 拍照指令冷却，避免同一句语音被重复识别后连拍多组 */
+    private volatile long lastCaptureCommandMs = 0L;
+
+    /** 一键全检（拍摄+AI分析）是否正在执行，供小农判断能否立刻接新任务 */
+    private volatile boolean inspectionRunning;
+    /** 任务代次：停止任务后自增，旧任务的拍摄/AI回调据此直接丢弃 */
+    private volatile int taskGeneration = 0;
+
+    public boolean isInspectionRunning() {
+        return inspectionRunning;
+    }
+
+    /** 语音"停止当前任务"：中止一键全检的拍摄与分析，回到小农助手页 */
+    public void stopCurrentTask() {
+        taskGeneration++;
+        inspectionRunning = false;
+        if (inspectionFlow != null) inspectionFlow.cancel();
+        inspectionHandler.removeCallbacksAndMessages(null);
+        if (inspectionWaitDialog != null) inspectionWaitDialog.dismiss();
+        if (inspectionExposureSent) com.weiguang.drcontroller.hardware.xray.Xray433Controller.getInstance(this).releaseTubeVoltage();
+        inspectionExposureSent = false;
+        openChatPage();
+        Toast.makeText(this, "已停止当前任务", Toast.LENGTH_SHORT).show();
+    }
+
     /** 最近一次拍摄（同时拍照/一键全检）生成的案例 ID；没有则为 null */
     public String getLastCapturedCaseId() {
         return lastCapturedCaseId;
@@ -883,15 +1037,108 @@ public class MainActivity extends AppCompatActivity {
      * @param userHint 用户对拍摄目标的口语描述（可为空），作为分析的辅助参考
      */
     public void runFullInspectionByCommand(String userHint) {
+        if (inspectionRunning) return; // 全检进行中不重复启动
+        inspectionHandler.removeCallbacksAndMessages(null);
+        if (inspectionFlow != null) inspectionFlow.cancel();
+        inspectionFlow = null;
+        inspectionExposureSent = false;
+        inspectionRunning = true;
+        final int generation = ++taskGeneration;
+        final boolean includeXray = latestMiniHostConnected;
         PreviewFragment preview = new PreviewFragment(true);
         final String hint = userHint == null ? "" : userHint.trim();
         preview.setCaseCaptureListener(new PreviewFragment.CaseCaptureListener() {
             @Override
             public void onPairedCaseSaved(String caseId, long timeMillis) {
+                if (generation != taskGeneration) return; // 任务已被"停止"指令作废
                 lastCapturedCaseId = caseId;
-                if (chatFragment != null) chatFragment.notifyInspectionStarted(caseId);
+                beginInspectionCollection(caseId, timeMillis, hint, includeXray, generation);
+            }
+
+            @Override
+            public void onAutoCaptureFailed(String message) {
+                if (generation != taskGeneration) return;
+                inspectionRunning = false;
+                if (chatFragment != null) chatFragment.notifyInspectionError(message, false);
+            }
+        });
+        openPage(preview, cameraPreviewButton, "摄像头", "一键全检：正在采集", RadarPanelMode.HIDDEN);
+    }
+
+    private void beginInspectionCollection(String caseId, long timeMillis, String hint, boolean includeXray, int generation) {
+        inspectionHint = hint;
+        inspectionRadar.clear();
+        inspectionExposureSent = false;
+        inspectionFlow = new com.weiguang.drcontroller.hardware.InspectionFlow(caseId, includeXray,
+                android.os.SystemClock.elapsedRealtime());
+        inspectionRadarEnd = android.os.SystemClock.elapsedRealtime() + 3000;
+        final long radarStartTime = System.currentTimeMillis();
+        if (includeXray) {
+            com.weiguang.drcontroller.hardware.xray.Xray433Controller controller =
+                    com.weiguang.drcontroller.hardware.xray.Xray433Controller.getInstance(this);
+            if (!controller.isHardwareReady()) {
+                inspectionRunning = false;
+                inspectionFlow.cancel();
+                if (chatFragment != null) chatFragment.notifyInspectionError("射线源控制未就绪，未执行曝光。可见光和热成像已保存。", false);
+                return;
+            }
+            com.weiguang.drcontroller.hardware.xray.Xray433Controller.SendResult result =
+                    controller.startTimedExposureMillis(getSelectedExposureDuration());
+            if (!result.success) {
+                inspectionRunning = false;
+                inspectionFlow.cancel();
+                if (chatFragment != null) chatFragment.notifyInspectionError(result.message, false);
+                return;
+            }
+            inspectionExposureSent = true;
+            inspectionHandler.postDelayed(inspectionTimeout, 30000L);
+        }
+        if (chatFragment != null) chatFragment.notifyInspectionCollecting(includeXray);
+        inspectionHandler.postDelayed(() -> {
+            if (!inspectionRunning || generation != taskGeneration) return;
+            CaseRepository.saveRadarWindow(this, caseId, radarStartTime, new java.util.ArrayList<>(inspectionRadar));
+            inspectionFlow.radarComplete();
+            maybeAnalyzeInspection();
+        }, 3000L);
+    }
+
+    public boolean isAwaitingInspectionImageDecision() {
+        return inspectionRunning && inspectionFlow != null && inspectionFlow.isAwaitingDecision();
+    }
+
+    private void checkInspectionImageTimeout() {
+        if (!inspectionRunning || inspectionFlow == null
+                || !inspectionFlow.askOnTimeout(android.os.SystemClock.elapsedRealtime())) return;
+        if (chatFragment != null) chatFragment.askInspectionImageWait();
+        inspectionWaitDialog = new AlertDialog.Builder(this)
+                .setTitle("尚未收到X-Ray图像")
+                .setMessage("30秒内未收到图像，是否继续等待？继续等待不会再次曝光。")
+                .setPositiveButton("继续等待", (dialog, which) -> answerInspectionImageWait(true))
+                .setNegativeButton("不等了，继续分析", (dialog, which) -> answerInspectionImageWait(false))
+                .setCancelable(false).show();
+    }
+
+    public void answerInspectionImageWait(boolean keepWaiting) {
+        if (!isAwaitingInspectionImageDecision()) return;
+        if (inspectionWaitDialog != null) inspectionWaitDialog.dismiss();
+        if (keepWaiting) {
+            inspectionFlow.continueWaiting(android.os.SystemClock.elapsedRealtime());
+            inspectionHandler.postDelayed(inspectionTimeout, 30000L);
+        } else {
+            inspectionFlow.skipXray();
+            maybeAnalyzeInspection();
+        }
+    }
+
+    private void maybeAnalyzeInspection() {
+        if (!inspectionRunning || inspectionFlow == null || !inspectionFlow.beginAnalysis()) return;
+        if (chatFragment != null) chatFragment.notifyInspectionStarted(inspectionFlow.caseId);
+        final int generation = taskGeneration;
+        final String caseId = inspectionFlow.caseId;
+        final String hint = inspectionHint;
                 CaseRepository.CaseRecord record = CaseRepository.findCase(getApplicationContext(), caseId);
                 if (record == null) {
+                    inspectionRunning = false;
                     if (chatFragment != null) chatFragment.notifyInspectionError("案例读取失败，无法开始分析", false);
                     return;
                 }
@@ -902,33 +1149,26 @@ public class MainActivity extends AppCompatActivity {
                         new AiAnalyzer.Callback() {
                             @Override
                             public void onSuccess(String report) {
+                                if (generation != taskGeneration) return; // 已停止：丢弃本次分析结果
+                                inspectionRunning = false;
                                 if (chatFragment != null) chatFragment.notifyInspectionDone(caseId, report);
                             }
 
                             @Override
                             public void onError(String error) {
+                                if (generation != taskGeneration) return;
+                                inspectionRunning = false;
                                 if (chatFragment != null) chatFragment.notifyInspectionError(error, true);
                                 // 自动补救：跳到 AI 分析页并选中该案例，提供手动重试入口
                                 openAiForCase(caseId);
                             }
                         }
                 );
-            }
+    }
 
-            @Override
-            public void onAutoCaptureFailed(String message) {
-                if (chatFragment != null) {
-                    chatFragment.notifyInspectionError(message + "，请检查热成像连接后重试", false);
-                }
-            }
-        });
-        openPage(
-                preview,
-                cameraPreviewButton,
-                "摄像头",
-                "一键全检：自动拍摄并调用AI分析",
-                RadarPanelMode.HIDDEN
-        );
+    public void updateAssistantStatus(boolean enabled) {
+        assistantStatusText.setText(enabled ? "● 小农已开启" : "● 小农已关闭");
+        assistantStatusText.setTextColor(enabled ? STATUS_OK_COLOR : STATUS_WAIT_COLOR);
     }
 
     public void openThermalPageByCommand() {
@@ -951,6 +1191,14 @@ public class MainActivity extends AppCompatActivity {
         );
     }
 
+    /** 语音指令"打开毫米波雷达"：跳到雷达详情页，未连接时同时发起连接 */
+    public void openRadarPageByCommand() {
+        openRadarDetailPage();
+        if (!getLatestRadarReading().isConnected()) {
+            connectRadarByCommand();
+        }
+    }
+
     public void openExposurePreparePage() {
         openPage(
                 new com.weiguang.drcontroller.ui.ExposurePrepareFragment(),
@@ -966,6 +1214,25 @@ public class MainActivity extends AppCompatActivity {
                 new com.weiguang.drcontroller.ui.ExposurePrepareFragment();
         openPage(fragment, exposurePrepareButton, "准备曝光", "选择模块并开始采集", RadarPanelMode.HIDDEN);
         fragment.setSelectedModules(camera, thermal, xray);
+    }
+
+    public String setExposureDurationByCommand(long millis) {
+        if (!com.weiguang.drcontroller.ui.ExposureVoiceCommand.isValid(millis))
+            return "曝光时间请设为0.30到0.70秒，每次调整0.05秒。";
+        getSharedPreferences("exposure_preparation", 0).edit().putLong("duration_ms", millis).apply();
+        openExposurePreparePage();
+        return String.format(java.util.Locale.CHINA, "曝光时间已设为%.2f秒。", millis / 1000.0);
+    }
+
+    public long getSelectedExposureDuration() {
+        return getSharedPreferences("exposure_preparation", 0).getLong("duration_ms", 500L);
+    }
+
+    public String captureSelectedModulesByCommand() {
+        com.weiguang.drcontroller.ui.ExposurePrepareFragment fragment =
+                new com.weiguang.drcontroller.ui.ExposurePrepareFragment();
+        openPage(fragment, exposurePrepareButton, "准备曝光", "选择模块并开始采集", RadarPanelMode.HIDDEN);
+        return fragment.captureByCommand();
     }
 
     public com.weiguang.drcontroller.hardware.xray.Xray433Controller.SendResult startXrayExposureByCommand(int seconds) {
@@ -990,8 +1257,7 @@ public class MainActivity extends AppCompatActivity {
     public String saveExposurePreparation() {
         long now = System.currentTimeMillis();
         String caseId = ImageRepository.buildCaptureId(now);
-        CaseRepository.activateCase(this, caseId, now);
-        CaseRepository.saveRadarSnapshot(this, caseId, getLatestRadarReading(), now);
+        registerCaseCapture(caseId, now);
         lastCapturedCaseId = caseId;
         return caseId;
     }
@@ -1106,6 +1372,7 @@ public class MainActivity extends AppCompatActivity {
     private void registerRadarUsbReceiver() {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ACTION_USB_RADAR_PERMISSION);
+        filter.addAction(ACTION_USB_THERMAL_PERMISSION);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
 
@@ -1179,6 +1446,22 @@ public class MainActivity extends AppCompatActivity {
         requestRadarUsbPermission(device);
     }
 
+    private void tryAutoConnectThermal() {
+        if (usbManager == null) return;
+        UsbDevice device = UsbDeviceMatcher.findByVidPid(usbManager, 0x2bdf, 0x0101);
+        if (device == null) return;
+        if (usbManager.hasPermission(device)) {
+            com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.getInstance(this).ensureHealthyStream();
+        } else if (!device.getDeviceName().equals(thermalPermissionRequestedFor)) {
+            thermalPermissionRequestedFor = device.getDeviceName();
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) flags |= PendingIntent.FLAG_MUTABLE;
+            PendingIntent permission = PendingIntent.getBroadcast(this, 4117,
+                    new Intent(ACTION_USB_THERMAL_PERMISSION).setPackage(getPackageName()), flags);
+            usbManager.requestPermission(device, permission);
+        }
+    }
+
     /** 触发系统 USB 授权（授权过一次后系统不再弹窗）。 */
     private void requestRadarUsbPermission(UsbDevice device) {
         if (usbManager == null) return;
@@ -1236,6 +1519,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void disconnectRadar(String message) {
+        radarPhaseBuffer.clear();
         if (radarAdapter != null) {
             radarAdapter.disconnect();
         }
@@ -1273,6 +1557,10 @@ public class MainActivity extends AppCompatActivity {
                 renderRadarReading(latestRadarReading);
             }
             refreshHomeStatusCards();
+            // 失败原因必须让用户看见，否则页面只会停在"待连接"，无法判断是没插、没授权还是打不开
+            if (message != null && !message.trim().isEmpty()) {
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+            }
         });
     }
 
@@ -1338,6 +1626,12 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        getWindow().getDecorView().removeCallbacks(reconnectDevices);
+        if (backgroundCamera != null) backgroundCamera.release();
+        com.weiguang.drcontroller.hardware.thermal.HikThermalSdkBridge.getInstance(this).removeListener(startupThermalListener);
+        inspectionHandler.removeCallbacksAndMessages(null);
+        if (inspectionFlow != null) inspectionFlow.cancel();
+        if (inspectionExposureSent) com.weiguang.drcontroller.hardware.xray.Xray433Controller.getInstance(this).releaseTubeVoltage();
         if (xrayManager != null) {
             xrayManager.removeListener(mainXrayListener);
         }

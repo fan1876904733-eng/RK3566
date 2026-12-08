@@ -28,14 +28,16 @@ android {
         applicationId = "com.weiguang.drcontroller"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3843
-        versionName = "3.7.9.53"
+        versionCode = 3849
+        versionName = "3.7.9.59"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // ===== API 凭据（统一收敛到 BuildConfig，源码中不再明文） =====
         // 更换 Key 时只需修改此处；APK 仍会内嵌这些值，请定期到控制台轮换。
         // 2026-09-24 轮换：DeepSeek 与百度 Secret Key 已更新
+        buildConfigField("String", "HIK_THERMAL_USERNAME", buildConfigString(localSecret("HIK_THERMAL_USERNAME")))
+        buildConfigField("String", "HIK_THERMAL_PASSWORD", buildConfigString(localSecret("HIK_THERMAL_PASSWORD")))
         buildConfigField("String", "DEEPSEEK_API_KEY", buildConfigString(localSecret("DEEPSEEK_API_KEY")))
         buildConfigField("String", "BAIDU_API_KEY", buildConfigString(localSecret("BAIDU_API_KEY")))
         buildConfigField("String", "BAIDU_SECRET_KEY", buildConfigString(localSecret("BAIDU_SECRET_KEY")))

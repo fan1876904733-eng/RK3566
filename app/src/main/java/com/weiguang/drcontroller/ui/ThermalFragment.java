@@ -45,27 +45,13 @@ public class ThermalFragment extends Fragment {
     private final HikThermalSdkBridge.Listener sdkListener = new HikThermalSdkBridge.Listener() {
         @Override public void onStatus(String status) {
             mainHandler.post(() -> {
-                if (!isAdded()) return;
+                if (!isAdded() || sdkBridge == null || running) return;
                 statusText.setText(status);
-                if (status.contains("正常")) {
-                    starting = false;
-                    running = true;
-                    frameManager.setConnectionState(true, "热成像");
-                    updateMainStatus(true, status);
-                    if (captureButton != null) {
-                        captureButton.setEnabled(true);
-                        captureButton.setText("拍照");
-                    }
-                    // 启动"无帧自愈"检查：状态正常但画面迟迟不来（USB栈异常/流中断）时自动重连
-                    lastFrameArrivalMs = System.currentTimeMillis();
-                    armNoFrameCheck();
-                }
             });
         }
 
         @Override public void onFrame(Bitmap bitmap) {
             long now = System.currentTimeMillis();
-            lastFrameArrivalMs = now;
             if (now - lastDisplayedMs < 66) {
                 // 节流跳过。注意：绝不能 recycle 该帧——单例 SDK 会把同一帧广播给
                 // 所有监听器，这里回收会令其他监听器/帧管理器拿到已回收的黑图。
@@ -77,6 +63,17 @@ public class ThermalFragment extends Fragment {
 
         @Override public void onError(String error) {
             mainHandler.post(() -> fail("热成像连接失败：" + error));
+        }
+
+        @Override public void onReconnecting() {
+            mainHandler.post(() -> {
+                if (!isAdded() || sdkBridge == null) return;
+                running = false;
+                starting = true;
+                blackMask.setVisibility(View.VISIBLE);
+                if (captureButton != null) captureButton.setEnabled(false);
+                statusText.setText("热成像未收到画面，正在自动重连…");
+            });
         }
     };
     private ImageView imageView;
@@ -92,42 +89,7 @@ public class ThermalFragment extends Fragment {
     private boolean running;
     private boolean retryScheduled;
     private long lastDisplayedMs;
-    private long lastFrameArrivalMs;
-    private int noFrameRetries;
     private boolean autoCaptureOnFirstFrame;
-
-    /**
-     * 无帧自愈：SDK 状态"正常"但若干秒内收不到任何帧（RK3566 USB 主机栈偶发异常时，
-     * USB_StartStreamCallback 返回成功但流回调中断），自动 stop→start 重连。
-     */
-    private final Runnable noFrameCheck = new Runnable() {
-        @Override public void run() {
-            if (!isAdded() || !running || starting) return;
-            long idle = System.currentTimeMillis() - lastFrameArrivalMs;
-            if (idle < 4000) {
-                armNoFrameCheck(); // 有帧在更新，继续观察
-                return;
-            }
-            if (noFrameRetries >= 2) {
-                Log.e(TAG, "热成像持续无帧，多次自动重连未恢复");
-                if (statusText != null) {
-                    statusText.setText("● 热成像画面异常：多次自动重连未恢复，请重启设备或检查USB连接");
-                }
-                return;
-            }
-            noFrameRetries++;
-            Log.w(TAG, "热成像无帧 " + (idle / 1000) + " 秒，自动重连（第" + noFrameRetries + "次）");
-            stopThermal("热成像无画面，正在自动重连...");
-            mainHandler.postDelayed(() -> {
-                if (isAdded() && !starting && !running) requestPermissionAndStart();
-            }, 1500L);
-        }
-    };
-
-    private void armNoFrameCheck() {
-        mainHandler.removeCallbacks(noFrameCheck);
-        mainHandler.postDelayed(noFrameCheck, 5000L);
-    }
 
     public ThermalFragment() {
         super(R.layout.fragment_thermal);
@@ -142,6 +104,18 @@ public class ThermalFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle state) {
         super.onViewCreated(view, state);
         imageView = view.findViewById(R.id.thermalImageView);
+        imageView.addOnLayoutChangeListener((preview, left, top, right, bottom,
+                                             oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            int height = bottom - top;
+            if (width == oldRight - oldLeft && height == oldBottom - oldTop) return;
+            int frameWidth = Math.min(width, height * 4 / 3);
+            int frameHeight = Math.min(height, width * 3 / 4);
+            int horizontal = width - frameWidth;
+            int vertical = height - frameHeight;
+            preview.setPadding(horizontal / 2, vertical / 2,
+                    horizontal - horizontal / 2, vertical - vertical / 2);
+        });
         blackMask = view.findViewById(R.id.thermalBlackMask);
         statusText = view.findViewById(R.id.thermalStatusText);
         deviceText = view.findViewById(R.id.thermalDeviceText);
@@ -171,23 +145,7 @@ public class ThermalFragment extends Fragment {
                 requestPermissionAndStart();
                 return;
             }
-            if (bridge.isRunning()) {
-                if (!running) {
-                    running = true;
-                    frameManager.setConnectionState(true, "热成像");
-                    updateMainStatus(true, "热成像");
-                    statusText.setText("● 热成像画面正常");
-                    if (captureButton != null) {
-                        captureButton.setEnabled(true);
-                        captureButton.setText("拍照");
-                    }
-                }
-                bridge.addListener(sdkListener);
-                lastFrameArrivalMs = System.currentTimeMillis();
-                armNoFrameCheck();
-            } else {
-                requestPermissionAndStart();
-            }
+            bridge.addListener(sdkListener);
         }
     }
 
@@ -256,18 +214,7 @@ public class ThermalFragment extends Fragment {
         sdkBridge = HikThermalSdkBridge.getInstance(requireContext());
         sdkBridge.addListener(sdkListener);
         if (sdkBridge.isRunning()) {
-            // SDK 已在后台运行（可能由摄像头页后台采集启动），直接恢复显示状态
-            starting = false;
-            running = true;
-            frameManager.setConnectionState(true, "热成像");
-            updateMainStatus(true, "热成像");
-            statusText.setText("● 热成像画面正常");
-            if (captureButton != null) {
-                captureButton.setEnabled(true);
-                captureButton.setText("拍照");
-            }
-            lastFrameArrivalMs = System.currentTimeMillis();
-            armNoFrameCheck();
+            statusText.setText("热成像已启动，等待画面…");
             return;
         }
         sdkBridge.start();
@@ -276,8 +223,15 @@ public class ThermalFragment extends Fragment {
     private void displayFrame(Bitmap bitmap) {
         // 该帧可能同时被其他监听器/帧管理器使用，一律不主动 recycle，
         // 交给 GC 回收，避免"显示中的 Bitmap 被回收"导致画面变黑。
-        if (!isAdded() || !running || imageView == null || bitmap == null || bitmap.isRecycled()) {
+        if (!isAdded() || sdkBridge == null || imageView == null || bitmap == null || bitmap.isRecycled()) {
             return;
+        }
+        if (!running) {
+            starting = false;
+            running = true;
+            frameManager.setConnectionState(true, "热成像");
+            updateMainStatus(true, "热成像");
+            if (captureButton != null) captureButton.setEnabled(true);
         }
         displayedBitmap = bitmap;
         imageView.setImageBitmap(bitmap);
